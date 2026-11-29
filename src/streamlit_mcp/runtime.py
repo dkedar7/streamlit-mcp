@@ -90,6 +90,16 @@ def _context_info(context: dict):
     return info
 
 
+def validate_user(user: Any) -> dict:
+    """Check a user the app will read as st.user: a JSON object whose ``is_logged_in``, if
+    present, is a boolean. Shared by ``--user`` and the ``set_user`` tool (#235, #237)."""
+    if not isinstance(user, dict):
+        raise ValueError(f"a user must be an object of st.user keys, got {type(user).__name__}")
+    if "is_logged_in" in user and not isinstance(user["is_logged_in"], bool):
+        raise ValueError(f"is_logged_in must be true or false, got {user['is_logged_in']!r}")
+    return copy.deepcopy(user)
+
+
 @contextlib.contextmanager
 def _seeded_run(user: Optional[dict], context: Optional[dict]):
     """Make the AppTest run inside this block read ``user`` as st.user (#235) and ``context`` as

@@ -237,6 +237,14 @@ and `tokens={"access": "..."}` fills `st.user.tokens`. `is_logged_in` must be
 `true` or `false`. Without `--user` nothing changes: as in a browser with no `[auth]` configured,
 `st.user` has no `is_logged_in`. `serve`'s status line names the keys it set, not their values.
 
+To switch users within one MCP session (an admin's UI, then a regular user's), start the server
+with `--allow-set-user`. That adds a `set_user` tool taking the same keys as an object, e.g.
+`{"user": {"is_logged_in": true, "email": "bob@x.com", "role": "user"}}`, or `null` to go back to
+the server's `--user`. It restarts the session and returns its layout, as a browser login does:
+`st.login` redirects away and back, so the app starts a new session with fresh `session_state`. The
+tool is off by default because it lets any caller act as any user. `--read-only` blocks it, and an
+`--allow` list must name `set_user`.
+
 ### Locale, timezone and theme
 
 An app that reads `st.context` (a French UI for `fr-*` locales, times in the viewer's timezone)

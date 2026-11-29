@@ -20,7 +20,7 @@ except Exception:  # pragma: no cover - fastmcp without a Context export
 
 from . import __version__
 from .engine import Engine
-from .runtime import AppTestRuntime
+from .runtime import AppTestRuntime, validate_user
 from .session import SessionManager
 
 TOOL_NAMES = (
@@ -61,7 +61,8 @@ def client_url(host: str, port: int, path: str) -> str:
 
 def startup_status(app_path: str, transport: str, host: str, port: int,
                    guard: Optional[Any], user: Optional[dict] = None,
-                   context: Optional[dict] = None) -> str:
+                   context: Optional[dict] = None,
+                   allow_set_user: bool = False) -> str:
     """What ``serve`` is about to run, with the guardrails and auth it actually applies (#201).
 
     Built from the same guard object the engine enforces, so it reports the effective posture
@@ -98,6 +99,8 @@ def startup_status(app_path: str, transport: str, host: str, port: int,
         lines.append(f"  st.user:    set by --user ({', '.join(sorted(user)) or 'empty'})")
     if context is not None:  # key names only, like --user
         lines.append(f"  st.context: set by --context ({', '.join(sorted(context)) or 'empty'})")
+    if allow_set_user:
+        lines.append("  set_user:   enabled: a client can change st.user for its session")
     return "\n".join(lines)
 
 
@@ -149,7 +152,8 @@ def _validate_transport(transport: str) -> str:
 def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "streamlit-mcp",
                  auth: Optional[Any] = None, session_ttl: Optional[float] = None,
                  max_sessions: Optional[int] = None, user: Optional[dict] = None,
-                 context: Optional[dict] = None):
+                 context: Optional[dict] = None,
+                 allow_set_user: bool = False):
     """Construct a FastMCP server exposing the core tools (+ any semantic tools).
 
     ``auth`` is a FastMCP auth provider (see ``bearer_auth``); when set, the HTTP/SSE
@@ -179,6 +183,26 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
         # between (#178).
         with sessions.use(_derive_session_id(ctx)) as rt:
             return getattr(Engine(rt, guard=guard, app_path=app_path), op)(*args)
+
+    def switch_user(ctx: Any, new_user: Optional[dict]) -> dict:
+        # A browser login (st.login) redirects to the identity provider and back, which starts a
+        # NEW session: session_state and widget values don't carry over. So the session restarts
+        # with the new user, which also keeps one identity's state from leaking to the next.
+        from .engine import guard_semantic_tool
+        guard_semantic_tool(guard, "set_user")
+        chosen = user if new_user is None else validate_user(new_user)
+        fresh = lambda: AppTestRuntime(app_path, user=chosen, context=context)  # noqa: E731
+        with sessions.use(_derive_session_id(ctx), fresh=fresh) as rt:
+            return Engine(rt, guard=guard, app_path=app_path).get_layout()
+
+    if allow_set_user:
+        @mcp.tool
+        def set_user(user: Optional[dict[str, Any]], ctx: Context) -> dict:
+            """Change what the app reads as st.user for this session, e.g. {"is_logged_in": true,
+            "email": "a@x.com", "role": "admin"}, and restart the session, as a browser login
+            does: session_state and widget values start fresh. null returns to the server's
+            --user. Returns the new layout."""
+            return switch_user(ctx, user)
 
     if Context is not None:
         @mcp.tool
@@ -294,7 +318,8 @@ def check_bind(transport: str, host: str, has_token: bool) -> None:
 def serve(app_path: str, transport: str = "stdio", host: str = "127.0.0.1",
           port: int = 8000, guard: Optional[Any] = None, session_ttl: Optional[float] = None,
           max_sessions: Optional[int] = None, user: Optional[dict] = None,
-          context: Optional[dict] = None) -> None:
+          context: Optional[dict] = None,
+          allow_set_user: bool = False) -> None:
     """Build and run the server on the chosen transport (blocking). ``user`` is what every
     session's app reads as ``st.user`` (#235); None keeps AppTest's default test user. ``context``
     is what it reads as ``st.context`` (#239)."""
@@ -309,10 +334,11 @@ def serve(app_path: str, transport: str = "stdio", host: str = "127.0.0.1",
         check_bind(transport, host, auth is not None)
     _load_app_semantic_tools(app_path, user, context)
     mcp = build_server(app_path, guard=guard, auth=auth, session_ttl=session_ttl,
-                       max_sessions=max_sessions, user=user, context=context)
+                       max_sessions=max_sessions, user=user, context=context,
+                       allow_set_user=allow_set_user)
     # stderr only: under stdio, stdout is the JSON-RPC channel.
-    print(startup_status(app_path, transport, host, port, guard, user, context),
-          file=sys.stderr, flush=True)
+    print(startup_status(app_path, transport, host, port, guard, user, context,
+                         allow_set_user=allow_set_user), file=sys.stderr, flush=True)
     if transport == "stdio":
         mcp.run()
     else:
