@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **New:** a `set_user` MCP tool switches `st.user` mid-session (#237), so one session can see an
+  admin's UI and then a regular user's. It is exposed only with `serve --allow-set-user`, since it
+  lets any caller act as any user; `--read-only` blocks it and an `--allow` list must name it.
+  It restarts the session with fresh state, as a browser login does, and returns the layout.
+  `null` returns to the server's `--user`.
+
 ## 0.18.0 (2026-11-30)
 
 - **New:** `--context key=value` sets what the app reads as `st.context`, on `serve`, `inspect`,

@@ -19,7 +19,8 @@ from typing import Any, Optional
 from .decorator import registered_semantic_tools
 from .engine import Engine, guard_semantic_tool
 from .guardrails import Guardrails
-from .runtime import CONTEXT_FIELDS, SUPPORTED_KINDS, AppTestRuntime, validate_context
+from .runtime import (CONTEXT_FIELDS, SUPPORTED_KINDS, AppTestRuntime, validate_context,
+                      validate_user)
 
 
 def _force_utf8_output() -> None:
@@ -88,10 +89,11 @@ def parse_user(items: Optional[list[str]]) -> Optional[dict]:
                 value = json.loads(raw)
             except ValueError:
                 raise ValueError(f"--user {key}: {raw!r} is not valid JSON") from None
-        if key == "is_logged_in" and not isinstance(value, bool):
-            raise ValueError(f"--user is_logged_in must be true or false, got {raw!r}")
         user[key] = value
-    return user
+    try:
+        return validate_user(user)
+    except ValueError as e:
+        raise ValueError(f"--user {e}") from None
 
 
 def parse_context(items: Optional[list[str]]) -> Optional[dict]:
@@ -239,6 +241,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             max_sessions=args.max_sessions,
             user=parse_user(args.user),
             context=parse_context(args.context),
+            allow_set_user=args.allow_set_user,
         )
     except ValueError as e:  # fail-closed / bad transport -> clean message, not a traceback
         print(str(e), file=sys.stderr)
@@ -258,6 +261,8 @@ def _serve_args(args: argparse.Namespace, app: str) -> list[str]:
                          ("--context", getattr(args, "context", None))):
         for v in values or []:
             argv += [flag, v]
+    if getattr(args, "allow_set_user", False):
+        argv.append("--allow-set-user")
     if args.bearer_token:
         argv += ["--bearer-token", args.bearer_token]
     return argv
@@ -464,6 +469,13 @@ def _add_user_flag(p: argparse.ArgumentParser) -> None:
                         + ", ".join(sorted(CONTEXT_FIELDS)) + " (headers and cookies can't be set)")
 
 
+def _add_set_user_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--allow-set-user", dest="allow_set_user", action="store_true",
+                   help="expose the set_user tool, which lets a client change st.user (log in as "
+                        "someone else) for its session. Off by default: it lets any caller "
+                        "impersonate any user. --read-only blocks it; an --allow list must name it")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="streamlit-mcp",
                                      description="Serve a Streamlit app as an MCP server.")
@@ -485,6 +497,7 @@ def build_parser() -> argparse.ArgumentParser:
                               "used (default: unlimited)")
     _add_guard_flags(p_serve, bearer=True)
     _add_user_flag(p_serve)
+    _add_set_user_flag(p_serve)
     p_serve.set_defaults(func=cmd_serve)
 
     p_config = sub.add_parser(
@@ -502,6 +515,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_config.add_argument("--port", type=int, default=8000)
     _add_guard_flags(p_config, bearer=True)
     _add_user_flag(p_config)
+    _add_set_user_flag(p_config)
     p_config.set_defaults(func=cmd_config)
 
     p_inspect = sub.add_parser("inspect", help="print the app's widgets")

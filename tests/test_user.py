@@ -170,3 +170,152 @@ def test_mcp_sessions_see_the_user(tmp_path):
     widgets, out = asyncio.run(drive())
     assert [w["identifier"] for w in widgets["widgets"]] == ["q"]
     assert "searched cats for alice@example.com" in _texts(out)
+
+
+# --- #237: set_user switches st.user mid-session over MCP (opt-in) ---
+ROLE_APP = (
+    "import streamlit as st\n"
+    "if not st.user.get('is_logged_in', False):\n"
+    "    st.info('Please log in')\n"
+    "    st.stop()\n"
+    "st.text_input('Search', key='search')\n"
+    "if st.user.get('role') == 'admin':\n"
+    "    st.button('Delete all records')\n"
+)
+ADMIN = {"is_logged_in": True, "email": "admin@x.com", "role": "admin"}
+BOB = {"is_logged_in": True, "email": "bob@x.com", "role": "user"}
+
+
+def _role_server(tmp_path, **kw):
+    from streamlit_mcp.server import build_server
+    app = tmp_path / "role.py"
+    app.write_text(ROLE_APP)
+    return build_server(str(app), **kw)
+
+
+def _ids(layout):
+    return [w["identifier"] for w in layout["widgets"]]
+
+
+def _call(c, tool, args):
+    async def go():
+        return json.loads((await c.call_tool(tool, args)).content[0].text)
+    return go()
+
+
+def test_set_user_is_not_exposed_unless_the_server_allows_it(tmp_path):
+    from fastmcp import Client
+
+    async def tools(**kw):
+        async with Client(_role_server(tmp_path, **kw)) as c:
+            return {t.name for t in await c.list_tools()}
+
+    assert "set_user" not in asyncio.run(tools(user=ADMIN))
+    assert "set_user" in asyncio.run(tools(user=ADMIN, allow_set_user=True))
+
+
+def test_set_user_switches_roles_in_one_session_and_null_returns_to_the_server_user(tmp_path):
+    from fastmcp import Client
+
+    async def drive():
+        async with Client(_role_server(tmp_path, user=ADMIN, allow_set_user=True)) as c:
+            first = await _call(c, "get_layout", {})
+            as_bob = await _call(c, "set_user", {"user": BOB})
+            after = await _call(c, "list_widgets", {})  # the switch persists for later calls
+            logged_out = await _call(c, "set_user", {"user": {"is_logged_in": False}})
+            back = await _call(c, "set_user", {"user": None})
+            return first, as_bob, after, logged_out, back
+
+    first, as_bob, after, logged_out, back = asyncio.run(drive())
+    assert _ids(first) == ["search", "Delete all records"]
+    assert _ids(as_bob) == ["search"] and _ids(after) == ["search"]
+    assert _ids(logged_out) == [] and [o["text"] for o in logged_out["outputs"]] == ["Please log in"]
+    assert _ids(back) == ["search", "Delete all records"]
+
+
+def test_set_user_starts_a_fresh_session_like_a_browser_login(tmp_path):
+    """st.login redirects away and back, so a browser gets a new session: state doesn't carry."""
+    from fastmcp import Client
+
+    async def drive():
+        async with Client(_role_server(tmp_path, user=ADMIN, allow_set_user=True)) as c:
+            await _call(c, "set_widget", {"identifier": "search", "value": "secret query"})
+            return await _call(c, "set_user", {"user": BOB})
+
+    layout = asyncio.run(drive())
+    assert layout["session_state"]["search"] == ""
+
+
+def test_set_user_rejects_a_bad_user_and_keeps_the_session(tmp_path):
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    async def drive():
+        async with Client(_role_server(tmp_path, user=ADMIN, allow_set_user=True)) as c:
+            with pytest.raises(ToolError, match="true or false"):
+                await c.call_tool("set_user", {"user": {"is_logged_in": "yes"}})
+            return await _call(c, "list_widgets", {})
+
+    assert _ids(asyncio.run(drive())) == ["search", "Delete all records"]
+
+
+@pytest.mark.parametrize("guard,match", [
+    ({"read_only": True}, "read-only"),
+    ({"allow_list": {"search"}}, "allow-list"),
+])
+def test_set_user_respects_read_only_and_the_allow_list(tmp_path, guard, match):
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    from streamlit_mcp.guardrails import Guardrails
+
+    async def drive():
+        async with Client(_role_server(tmp_path, user=BOB, allow_set_user=True,
+                                       guard=Guardrails(**guard))) as c:
+            with pytest.raises(ToolError, match=match):
+                await c.call_tool("set_user", {"user": ADMIN})
+
+    asyncio.run(drive())
+
+
+def test_an_allow_list_naming_set_user_permits_it(tmp_path):
+    from fastmcp import Client
+
+    from streamlit_mcp.guardrails import Guardrails
+
+    async def drive():
+        async with Client(_role_server(tmp_path, user=BOB, allow_set_user=True,
+                                       guard=Guardrails(allow_list={"set_user", "search"}))) as c:
+            return await _call(c, "set_user", {"user": ADMIN})
+
+    assert "search" in _ids(asyncio.run(drive()))
+
+
+def test_config_carries_allow_set_user_and_status_names_it(tmp_path, capsys):
+    from streamlit_mcp.cli import main
+    from streamlit_mcp.server import startup_status
+    app = tmp_path / "role.py"
+    app.write_text(ROLE_APP)
+    assert main(["config", str(app), "--allow-set-user"]) == 0
+    args = json.loads(capsys.readouterr().out)["mcpServers"]["streamlit-mcp"]["args"]
+    assert args[-1] == "--allow-set-user"
+    assert "set_user:   enabled" in startup_status("a.py", "stdio", "127.0.0.1", 8000, None,
+                                                    allow_set_user=True)
+    assert "set_user" not in startup_status("a.py", "stdio", "127.0.0.1", 8000, None)
+
+
+def test_set_user_keeps_the_servers_context(tmp_path):
+    """Switching users is a new login, not a new browser: the --context stays (#237 x #239)."""
+    from fastmcp import Client
+
+    from streamlit_mcp.server import build_server
+    app = tmp_path / "ctx.py"
+    app.write_text("import streamlit as st\n"
+                   "st.write(f'{st.context.locale} {st.user.get(\"email\")}')\n")
+
+    async def drive():
+        async with Client(build_server(str(app), user=ADMIN, context={"locale": "fr-FR"},
+                                       allow_set_user=True)) as c:
+            return await _call(c, "set_user", {"user": BOB})
+
+    assert "fr-FR bob@x.com" in [o["text"] for o in asyncio.run(drive())["outputs"]]
