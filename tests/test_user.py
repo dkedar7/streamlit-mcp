@@ -302,3 +302,20 @@ def test_config_carries_allow_set_user_and_status_names_it(tmp_path, capsys):
     assert "set_user:   enabled" in startup_status("a.py", "stdio", "127.0.0.1", 8000, None,
                                                     allow_set_user=True)
     assert "set_user" not in startup_status("a.py", "stdio", "127.0.0.1", 8000, None)
+
+
+def test_set_user_keeps_the_servers_context(tmp_path):
+    """Switching users is a new login, not a new browser: the --context stays (#237 x #239)."""
+    from fastmcp import Client
+
+    from streamlit_mcp.server import build_server
+    app = tmp_path / "ctx.py"
+    app.write_text("import streamlit as st\n"
+                   "st.write(f'{st.context.locale} {st.user.get(\"email\")}')\n")
+
+    async def drive():
+        async with Client(build_server(str(app), user=ADMIN, context={"locale": "fr-FR"},
+                                       allow_set_user=True)) as c:
+            return await _call(c, "set_user", {"user": BOB})
+
+    assert "fr-FR bob@x.com" in [o["text"] for o in asyncio.run(drive())["outputs"]]
