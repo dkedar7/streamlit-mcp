@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Any, Optional
 from .decorator import registered_semantic_tools
 from .engine import Engine, guard_semantic_tool
 from .guardrails import Guardrails
-from .runtime import SUPPORTED_KINDS, AppTestRuntime
+from .runtime import CONTEXT_FIELDS, SUPPORTED_KINDS, AppTestRuntime, validate_context
 
 
 def _force_utf8_output() -> None:
@@ -93,8 +94,39 @@ def parse_user(items: Optional[list[str]]) -> Optional[dict]:
     return user
 
 
+def parse_context(items: Optional[list[str]]) -> Optional[dict]:
+    """The ``--context key=value`` flags as the dict the app reads as ``st.context`` (#239), or
+    None when none were given (AppTest's empty context).
+
+    Each key has one type, so the value is read as that type rather than guessed from its text:
+    ``timezone_offset`` an integer, ``is_embedded`` true/false, ``theme`` light/dark, and the rest
+    (locale, timezone, url) the string as written. ``null`` leaves a key unset."""
+    if not items:
+        return None
+    context: dict = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ValueError(f"--context expects 'key=value', got {item!r}")
+        kind = CONTEXT_FIELDS.get(key, (None, str))[1]
+        value: Any = raw
+        if raw == "null":
+            value = None
+        elif kind is bool and raw in ("true", "false"):
+            value = raw == "true"
+        elif kind is int and re.fullmatch(r"[+-]?\d+", raw.strip()):
+            value = int(raw)
+        context[key] = value
+    try:
+        return validate_context(context)
+    except ValueError as e:
+        raise ValueError(f"--context: {e}") from None
+
+
 def _engine(args: argparse.Namespace) -> Engine:
-    rt = AppTestRuntime(args.app, user=parse_user(getattr(args, "user", None)))
+    rt = AppTestRuntime(args.app, user=parse_user(getattr(args, "user", None)),
+                        context=parse_context(getattr(args, "context", None)))
     rt.run()
     return Engine(rt, guard=build_guardrails(args), app_path=args.app)
 
@@ -206,6 +238,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             session_ttl=args.session_ttl,
             max_sessions=args.max_sessions,
             user=parse_user(args.user),
+            context=parse_context(args.context),
         )
     except ValueError as e:  # fail-closed / bad transport -> clean message, not a traceback
         print(str(e), file=sys.stderr)
@@ -221,7 +254,8 @@ def _serve_args(args: argparse.Namespace, app: str) -> list[str]:
     if args.read_only:
         argv.append("--read-only")
     for flag, values in (("--allow", args.allow), ("--redact", args.redact),
-                         ("--user", getattr(args, "user", None))):
+                         ("--user", getattr(args, "user", None)),
+                         ("--context", getattr(args, "context", None))):
         for v in values or []:
             argv += [flag, v]
     if args.bearer_token:
@@ -249,7 +283,9 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(f"warning: {app} does not exist (yet); the client will fail to start it",
               file=sys.stderr)
     try:
-        parse_user(getattr(args, "user", None))  # serve would refuse a malformed --user; don't print a config for it
+        # serve would refuse a malformed --user/--context; don't print a config for it
+        parse_user(getattr(args, "user", None))
+        parse_context(getattr(args, "context", None))
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
@@ -422,6 +458,10 @@ def _add_user_flag(p: argparse.ArgumentParser) -> None:
                         "is_logged_in=true --user email=alice@example.com. Replaces AppTest's "
                         "default test user; true/false/null and JSON objects are parsed, "
                         "anything else is a string")
+    p.add_argument("--context", action="append", metavar="KEY=VALUE",
+                   help="what the app reads as st.context (repeatable), e.g. --context "
+                        "locale=fr-FR --context timezone=Europe/Paris. Keys: "
+                        + ", ".join(sorted(CONTEXT_FIELDS)) + " (headers and cookies can't be set)")
 
 
 def build_parser() -> argparse.ArgumentParser:

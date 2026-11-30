@@ -214,6 +214,7 @@ streamlit-mcp call app.py --read-only --set "Name=x"   # guardrail: blocked, exi
 streamlit-mcp call app.py --allow "Name" --set "Age=5"  # allow-list: 'Age' blocked, exit 1
 streamlit-mcp call app.py --redact access_token --state # that key is dropped from state
 streamlit-mcp inspect app.py --user is_logged_in=true --user email=alice@example.com
+streamlit-mcp inspect app.py --context locale=fr-FR --context timezone=Europe/Paris
 streamlit-mcp config app.py                  # MCP client config, app path made absolute
 streamlit-mcp --version
 ```
@@ -236,9 +237,27 @@ and `tokens={"access": "..."}` fills `st.user.tokens`. `is_logged_in` must be
 `true` or `false`. Without `--user` nothing changes: as in a browser with no `[auth]` configured,
 `st.user` has no `is_logged_in`. `serve`'s status line names the keys it set, not their values.
 
+### Locale, timezone and theme
+
+An app that reads `st.context` (a French UI for `fr-*` locales, times in the viewer's timezone)
+shows an agent only its default branch, because AppTest sends no browser context. `--context
+key=value` on `serve`, `inspect`, `call` and `config` sets it for every session:
+
+```bash
+streamlit-mcp serve app.py --context locale=fr-FR --context timezone=Europe/Paris
+```
+
+The keys are the ones a browser sends with each rerun: `locale`, `timezone`, `url` (strings),
+`timezone_offset` (an integer, in minutes), `is_embedded` (`true`/`false`) and `theme` (`light` or
+`dark`). Each value is read as its key's type, so `locale=123` stays a string; `null` leaves a key
+unset. Headers, cookies and `ip_address` can't be set: they aren't part of what AppTest can send,
+so `--context headers=...` is refused. Without `--context` nothing changes and every key reads
+`None`. On Streamlit before 1.67, a key you leave out reads as its empty value (`""`, `0`,
+`false`) rather than `None` once any key is set; a real browser always sends them all.
+
 `config` prints an `mcpServers` JSON block for Claude Desktop, Cursor and similar clients, or with
 `--client claude-code` a `claude mcp add` command, or with `--client vscode` a `.vscode/mcp.json`
-`servers` block (VS Code ignores `mcpServers`). It carries `--read-only`/`--allow`/`--redact`/`--user`
+`servers` block (VS Code ignores `mcpServers`). It carries `--read-only`/`--allow`/`--redact`/`--user`/`--context`
 into the server command. With `--transport http` (or `sse`) it prints the URL wiring instead,
 including the `Authorization` header when you pass `--bearer-token`, and prints the `serve` command
 to start the server on stderr.

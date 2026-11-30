@@ -37,48 +37,104 @@ def _stdout_to_stderr():
         sys.stdout = saved
 
 
-# The st.user that the run starting on this thread should see, on a Streamlit whose AppTest has
-# no `user` (before ~1.67, its runner hard-codes {"email": "test@example.com"}). Thread-local
-# because a served app's sessions can run at once, and AppTest builds its runner on the calling
-# thread.
-_USER_FOR_RUN = threading.local()
+# What the run starting on this thread should see as st.user and st.context, on a Streamlit whose
+# AppTest can't set them itself: before ~1.67 its runner hard-codes the user
+# {"email": "test@example.com"} and sends no context. Thread-local because a served app's sessions
+# can run at once, and AppTest builds and starts its runner on the calling thread.
+_SEED_FOR_RUN = threading.local()
+
+# The st.context keys AppTest can set, as (ContextInfo field, type). Headers, cookies and
+# ip_address aren't in what a browser sends with a rerun, so AppTest can't set them (#239).
+CONTEXT_FIELDS: dict[str, tuple[str, type]] = {
+    "locale": ("locale", str),
+    "timezone": ("timezone", str),
+    "timezone_offset": ("timezone_offset", int),
+    "url": ("url", str),
+    "is_embedded": ("is_embedded", bool),
+    "theme": ("color_scheme", str),
+}
+CONTEXT_THEMES = ("light", "dark")
+
+
+def validate_context(context: Any) -> dict:
+    """Check a context the app will read as st.context, by the rules AppTest applies, so a bad
+    one is refused up front with our message rather than an AppTest error mid-run (#239). A None
+    value leaves that key unset."""
+    if not isinstance(context, dict):
+        raise ValueError(f"a context must be an object, got {type(context).__name__}")
+    for key, value in context.items():
+        if key not in CONTEXT_FIELDS:
+            raise ValueError(f"st.context key {key!r} can't be set; supported keys: "
+                             f"{', '.join(sorted(CONTEXT_FIELDS))}")
+        if value is None:
+            continue
+        _, kind = CONTEXT_FIELDS[key]
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            wanted = {bool: "true or false", int: "an integer"}.get(kind, "a string")
+            raise ValueError(f"st.context {key} must be {wanted}, got {value!r}")
+        if key == "theme" and value not in CONTEXT_THEMES:
+            raise ValueError(f"st.context theme must be 'light' or 'dark', got {value!r}")
+        if key == "timezone_offset" and not -2**31 <= value < 2**31:
+            raise ValueError(f"st.context timezone_offset is out of range: {value}")
+    return dict(context)
+
+
+def _context_info(context: dict):
+    """The ContextInfo proto a browser sends with a rerun, which is what st.context reads."""
+    from streamlit.proto.ClientState_pb2 import ContextInfo
+
+    info = ContextInfo()
+    for key, value in context.items():
+        if value is not None:
+            setattr(info, CONTEXT_FIELDS[key][0], value)
+    return info
 
 
 @contextlib.contextmanager
-def _seeded_user(user: Optional[dict]):
-    """Make the AppTest run inside this block read ``user`` as st.user (#235). Only needed where
-    AppTest lacks a ``user`` attribute; ``user=None`` changes nothing."""
-    if user is None:
+def _seeded_run(user: Optional[dict], context: Optional[dict]):
+    """Make the AppTest run inside this block read ``user`` as st.user (#235) and ``context`` as
+    st.context (#239). Only needed where AppTest can't set them; None changes nothing."""
+    if user is None and context is None:
         yield
         return
-    _install_user_runner()
-    _USER_FOR_RUN.user = copy.deepcopy(user)
+    _install_seeding_runner()
+    _SEED_FOR_RUN.user = copy.deepcopy(user)
+    _SEED_FOR_RUN.context = _context_info(context) if context is not None else None
     try:
         yield
     finally:
-        _USER_FOR_RUN.user = None
+        _SEED_FOR_RUN.user = _SEED_FOR_RUN.context = None
 
 
-def _install_user_runner() -> None:
-    """Swap AppTest's runner for one that takes its user_info from _USER_FOR_RUN (idempotent).
-    ScriptRunner keeps the user_info it is built with in ``_user_info`` and copies it into each
-    run's context, which is what st.user reads."""
+def _install_seeding_runner() -> None:
+    """Swap AppTest's runner for one that takes user_info and context_info from _SEED_FOR_RUN
+    (idempotent). ScriptRunner copies the user_info it is built with (``_user_info``) and the
+    rerun request's ``context_info`` into each run's context, which st.user and st.context read."""
+    import dataclasses
+
     from streamlit.testing.v1 import app_test
 
     base = app_test.LocalScriptRunner
-    if getattr(base, "_streamlit_mcp_user", False):
+    if getattr(base, "_streamlit_mcp_seeded", False):
         return
 
-    class _UserRunner(base):  # type: ignore[misc, valid-type]
-        _streamlit_mcp_user = True
+    class _SeedingRunner(base):  # type: ignore[misc, valid-type]
+        _streamlit_mcp_seeded = True
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
-            user = getattr(_USER_FOR_RUN, "user", None)
+            user = getattr(_SEED_FOR_RUN, "user", None)
             if user is not None:
                 self._user_info = copy.deepcopy(user)
+            self._streamlit_mcp_context = getattr(_SEED_FOR_RUN, "context", None)
 
-    app_test.LocalScriptRunner = _UserRunner
+        def request_rerun(self, rerun_data):  # type: ignore[no-untyped-def]
+            if self._streamlit_mcp_context is not None:
+                rerun_data = dataclasses.replace(rerun_data,
+                                                 context_info=self._streamlit_mcp_context)
+            return super().request_rerun(rerun_data)
+
+    app_test.LocalScriptRunner = _SeedingRunner
 
 # The widget kinds we drive (origin R10). Order is display order.
 SUPPORTED_KINDS = (
@@ -301,7 +357,7 @@ class AppTestRuntime:
     """Drives one Streamlit app instance via AppTest. One instance == one session."""
 
     def __init__(self, app_path: Optional[str] = None, *, script: Optional[str] = None,
-                 user: Optional[dict] = None):
+                 user: Optional[dict] = None, context: Optional[dict] = None):
         from streamlit.testing.v1 import AppTest
 
         if script is not None:
@@ -316,6 +372,10 @@ class AppTestRuntime:
         self._user = copy.deepcopy(user) if user is not None else None
         if self._user is not None and hasattr(self.at, "user"):
             self.at.user = copy.deepcopy(self._user)
+        # What the app reads as st.context (#239); None keeps AppTest's empty default.
+        self._context = validate_context(context) if context is not None else None
+        if self._context is not None and hasattr(self.at, "context"):
+            self.at.context = dict(self._context)
         self._started = False
         # Writes to st.form fields that are waiting for that form's submit click:
         # form id -> {widget id -> value}. See _hold_for_submit.
@@ -331,7 +391,9 @@ class AppTestRuntime:
         box; a real app run finishes in well under a second."""
         for state_key, edits in self._table_edits.items():
             self.at.session_state[state_key] = copy.deepcopy(edits)
-        with _stdout_to_stderr(), _seeded_user(None if hasattr(self.at, "user") else self._user):
+        with _stdout_to_stderr(), _seeded_run(
+                None if hasattr(self.at, "user") else self._user,
+                None if hasattr(self.at, "context") else self._context):
             self.at.run(timeout=30)
 
     def run(self) -> None:

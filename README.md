@@ -19,6 +19,8 @@ streamlit-mcp inspect app.py
 streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
 # an app behind st.login: present a logged-in user
 streamlit-mcp serve app.py --user is_logged_in=true --user email=alice@example.com
+# an app that varies by locale or timezone: present a browser's context
+streamlit-mcp serve app.py --context locale=fr-FR --context timezone=Europe/Paris
 ```
 
 Streamlit has no callback graph — it reruns the whole script per interaction — so
