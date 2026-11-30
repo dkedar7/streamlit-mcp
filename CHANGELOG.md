@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.18.0 (2026-11-30)
+
+- **New:** `--context key=value` sets what the app reads as `st.context`, on `serve`, `inspect`,
+  `call` and `config` (#239). An app that varies by locale or timezone showed only its default
+  branch, because AppTest sends no browser context, so e.g. a French UI was unreachable.
+  - Keys: `locale`, `timezone`, `url`, `timezone_offset` (integer minutes), `is_embedded`
+    (true/false) and `theme` (`light` or `dark`; the issue proposed an object, but Streamlit
+    takes the color scheme name). Each value is read as its key's type, not guessed from the
+    text as `--user` does, since `timezone_offset` is a number while `locale=123` is a string.
+  - Headers, cookies and `ip_address` aren't settable in AppTest, so they're refused up front
+    with the supported keys, as are a bad type and an unknown theme.
+  - Every MCP session sees the same context. `serve`'s status line names the keys, not the
+    values. With no `--context`, nothing changes.
+  - Works on the locked Streamlit 1.58 (whose AppTest has no `context`) as well as 1.67+. On
+    1.58 a key left out reads as its empty value rather than `None` once any key is set.
+
 ## 0.17.0 (2026-11-28)
 
 - **New:** `--user key=value` sets what the app reads as `st.user`, on `serve`, `inspect`, `call`
