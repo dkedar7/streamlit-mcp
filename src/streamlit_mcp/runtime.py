@@ -16,6 +16,7 @@ import datetime
 import io
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -363,7 +364,9 @@ class AppTestRuntime:
         if script is not None:
             self.at = AppTest.from_string(script)
         elif app_path is not None:
-            self.at = AppTest.from_file(app_path)
+            # AppTest.from_file resolves a relative path against ITS caller's file (this module,
+            # in site-packages), not the working directory, so resolve it here (#91, #244).
+            self.at = AppTest.from_file(os.path.abspath(os.path.expanduser(app_path)))
         else:
             raise ValueError("provide app_path or script")
         # What the app reads as st.user (#235). None keeps AppTest's own default test user. It
