@@ -112,12 +112,13 @@ Each field and submit button reports the `form` it belongs to, so in an app with
 an agent clicks the submit whose `form` matches the fields it set. A form built with
 `clear_on_submit=True` reads as cleared after its submit, as in a browser.
 
-An `st.data_editor` reports the app's original `rows` and the `edits` applied so far, and takes
+An `st.data_editor` reports the app's original `rows`, the `edits` applied so far, and the `table`
+as the grid shows it (the rows with the edits applied), and takes
 `{"edit": {"0": {"qty": 5}}, "add": [{"qty": 1}], "delete": [1]}` (row numbers are positions in the
 app's data; edits accumulate; `null` resets it). A cell value that doesn't fit its column's type
 is rejected, as in a browser, and so is one outside a `SelectboxColumn`'s options or a
-`NumberColumn`'s bounds. A disabled editor, or a disabled column, can't be edited. The edited table itself is what the app computes
-from those edits, so read it from what the app renders.
+`NumberColumn`'s bounds. A disabled editor, or a disabled column, can't be edited. `table` is the
+grid's own state; what the app does with the edited frame, read from what the app renders.
 
 Input widgets streamlit-mcp can't drive (file_uploader, camera_input, audio_input, chat_input,
 …) are reported explicitly on every surface (text `--layout`,

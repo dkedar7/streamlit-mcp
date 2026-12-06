@@ -456,9 +456,8 @@ class AppTestRuntime:
 
     @staticmethod
     def _table_rows(el) -> list:
-        """The editor's ORIGINAL rows as JSON records. AppTest only ever holds the data the app
-        passed in: the edited table exists solely as st.data_editor's return value inside the app,
-        so it is not reported here rather than re-derived (that would re-implement Streamlit)."""
+        """The editor's ORIGINAL rows as JSON records: AppTest only ever holds the data the app
+        passed in. The grid with its edits applied is reported beside it as ``table``."""
         import json
         df = getattr(el, "value", None)
         try:
@@ -583,7 +582,27 @@ class AppTestRuntime:
 
     def _editor_value(self, el, pending: dict) -> dict:
         edits = pending.get(self._widget_id(el)) or self._table_edits.get(self._state_key(el))
-        return {"rows": self._table_rows(el), "edits": copy.deepcopy(edits or _EMPTY_EDITS)}
+        rows, edits = self._table_rows(el), copy.deepcopy(edits or _EMPTY_EDITS)
+        return {"rows": rows, "edits": edits,
+                "table": self._edited_table(rows, edits, self._columns(el))}
+
+    @staticmethod
+    def _columns(el) -> list:
+        return [str(c) for c in getattr(getattr(el, "value", None), "columns", [])]
+
+    @staticmethod
+    def _edited_table(rows: list, edits: Optional[dict], columns: list) -> list:
+        """The grid as a browser shows it (#242): the app's rows with ``edits`` applied, deleted
+        rows dropped and added rows appended, in the same record form as ``rows``. Row numbers in
+        ``edits`` are positions in ``rows``, whether or not other rows were deleted. This is the
+        editor's own state, not the frame the app gets back (no index, no dtype conversion)."""
+        edits = edits or _EMPTY_EDITS
+        edited = {int(r): c for r, c in (edits.get("edited_rows") or {}).items()}
+        deleted = {int(r) for r in edits.get("deleted_rows") or []}
+        table = [{**row, **edited.get(i, {})} for i, row in enumerate(rows) if i not in deleted]
+        # An added row shows every column; a cell left out is empty.
+        table += [{c: row.get(c) for c in columns} for row in edits.get("added_rows") or []]
+        return table
 
     @staticmethod
     def _widget_id(el) -> Optional[str]:
@@ -1185,12 +1204,12 @@ class AppTestRuntime:
             raise RuntimeError_("Cannot update a disabled data_editor widget. A browser user "
                                 "cannot interact with a disabled widget.")
         n_rows = len(self._table_rows(el))
-        columns = [str(c) for c in getattr(el.value, "columns", [])]
+        columns = self._columns(el)
         dynamic = self._editing_mode(el) == "DYNAMIC"
         state_key, form = self._state_key(el), self._form_id(el)
         held = self._pending_forms.get(form, {}).get(self._widget_id(el)) if form else None
         base = copy.deepcopy(held or self._table_edits.get(state_key) or _EMPTY_EDITS)
-        if isinstance(value, dict) and value and set(value) <= {"rows", "edits"}:
+        if isinstance(value, dict) and value and set(value) <= {"rows", "edits", "table"}:
             # The editor's own reported value, sent back (#227): it replaces the edit state.
             value, base = self._state_as_ops(identifier, el, value), copy.deepcopy(_EMPTY_EDITS)
         if value is None:
@@ -1216,13 +1235,15 @@ class AppTestRuntime:
 
     def _state_as_ops(self, identifier: str, el, value: dict) -> Optional[dict]:
         """The value an editor reports, ``{"rows": ..., "edits": {edited_rows, added_rows,
-        deleted_rows}}``, as the ops that rebuild that edit state from scratch, so it goes through
-        every check a patch does. ``rows`` is the app's data: it's optional, and if it's sent it
-        must be unchanged, since the data can only be changed through ``edits``. Empty edits mean a
-        reset."""
+        deleted_rows}, "table": ...}``, as the ops that rebuild that edit state from scratch, so it
+        goes through every check a patch does. ``rows`` is the app's data: it's optional, and if
+        it's sent it must be unchanged, since the data can only be changed through ``edits``.
+        ``table`` is derived from the two, so it's optional too, and if it's sent it must match
+        the edits; a change made only to ``table`` is refused rather than silently dropped. Empty
+        edits mean a reset."""
         import json
+        norm = lambda v: json.dumps(v, sort_keys=True, default=str)  # noqa: E731
         if "rows" in value:
-            norm = lambda v: json.dumps(v, sort_keys=True, default=str)  # noqa: E731
             if norm(value["rows"]) != norm(self._table_rows(el)):
                 raise RuntimeError_(f'"rows" of {identifier!r} is the app\'s data and can\'t be '
                                     'changed; send the changes as "edits" (or use "edit"/"add"/'
@@ -1244,6 +1265,15 @@ class AppTestRuntime:
         both = sorted({str(r) for r in edited} & {str(r) for r in deleted})
         if both:
             raise RuntimeError_(f"row(s) {both} of {identifier!r} are both edited and deleted")
+        if "table" in value:
+            try:
+                expected = self._edited_table(self._table_rows(el), edits, self._columns(el))
+            except (TypeError, ValueError, AttributeError):
+                expected = value["table"]  # malformed edits: the row checks below say why
+            if norm(value["table"]) != norm(expected):
+                raise RuntimeError_(f"\"table\" of {identifier!r} is read-only: it's the rows "
+                                    "with the edits applied. Send the changes as \"edits\" (or "
+                                    "use \"edit\"/\"add\"/\"delete\")")
         ops = {op: v for op, v in (("edit", edited), ("add", added), ("delete", deleted)) if v}
         return ops or None
 

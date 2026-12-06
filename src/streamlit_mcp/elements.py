@@ -299,11 +299,15 @@ def tool_schema_for(model: dict) -> dict:
             state["added_rows"]["maxItems"] = state["deleted_rows"]["maxItems"] = 0
         ops["rows"] = {"type": "array", "items": {"type": "object"},
                        "description": "the app's data, as read; read-only, so send it unchanged"}
+        ops["table"] = {"type": "array", "items": {"type": "object"},
+                        "description": "the rows as the grid shows them, edits applied, as read; "
+                                       "read-only, so send it unchanged or leave it out"}
         ops["edits"] = {"type": ["object", "null"], "properties": state,
                         "additionalProperties": False,
                         "description": "the whole edit state, as read; replaces the current edits"}
         value = {"type": ["object", "null"], "properties": ops, "additionalProperties": False,
-                 "description": "edit/add/delete accumulate; the value as read ({rows, edits}) "
+                 "description": "edit/add/delete accumulate; the value as read ({rows, edits, "
+                                "table}) "
                                 "replaces the edits; null resets the table to the app's data"}
         return {"type": "object", "properties": {"value": value}, "required": ["value"]}
     else:

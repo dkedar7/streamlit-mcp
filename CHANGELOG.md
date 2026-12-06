@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.19.0 (2026-12-06)
+
+- **New:** an `st.data_editor`'s value includes `table`, the grid as a browser shows it: the
+  app's `rows` with the `edits` applied, deleted rows dropped and added rows appended (#242). An
+  agent that edited a grid the app never re-renders had only the original rows and a patch, and
+  had to apply it itself, where row numbers refer to the original data even after a delete.
+  - It's additive: `rows` and `edits` are unchanged. It's on every surface that reports the value
+    (`list_widgets`/`get_layout`, `inspect`), and inside a form it shows held edits as the grid does.
+  - The value with `table` still round-trips through `set_widget` and is valid against its own
+    schema. `table` is read-only like `rows`: a change made only to `table` is refused with a
+    pointer to `edits`, rather than silently dropped.
+  - It's the editor's own state, not the frame the app gets back (no index, no dtype conversion),
+    so what the app computes from the edits is still read from what it renders. This replaces the
+    earlier decision not to report an edited table at all.
+
 ## 0.18.1 (2026-12-06)
 
 - **Fix:** a relative app path is resolved against the working directory on every surface (#244,
