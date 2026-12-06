@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.18.1 (2026-12-06)
+
+- **Fix:** a relative app path is resolved against the working directory on every surface (#244,
+  #91). The README's `streamlit-mcp serve app.py`, run from the app's directory, printed a banner
+  naming the right file and then failed every tool call with `AppTest script not found` at a path
+  inside site-packages; `inspect app.py` and `call app.py` failed the same way. Streamlit 1.67+
+  resolves a relative path against the file that calls `AppTest.from_file` (on the locked 1.58,
+  only a missing file was reported at the wrong path). An MCP client config still needs an
+  absolute path, since the client starts the server from its own directory.
+
 ## 0.18.0 (2026-11-30)
 
 - **New:** `--context key=value` sets what the app reads as `st.context`, on `serve`, `inspect`,
