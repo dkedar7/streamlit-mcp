@@ -49,10 +49,12 @@ def test_the_editor_is_a_widget_and_a_plain_dataframe_stays_an_output():
     w = _editor(eng)
     assert w["identifier"] == "cart"
     assert w["value"] == {"rows": [{"qty": 1, "price": 10}, {"qty": 2, "price": 20}],
-                          "edits": {"edited_rows": {}, "added_rows": [], "deleted_rows": []}}
+                          "edits": {"edited_rows": {}, "added_rows": [], "deleted_rows": []},
+                          "table": [{"qty": 1, "price": 10}, {"qty": 2, "price": 20}]}
     assert w["constraints"] == {"columns": ["qty", "price"], "dynamic": True,
                                 "column_types": {"qty": "integer", "price": "integer"}}
-    assert set(w["schema"]["properties"]["value"]["properties"]) == {"edit", "add", "delete", "rows", "edits"}
+    assert set(w["schema"]["properties"]["value"]["properties"]) == {"edit", "add", "delete", "rows", "edits",
+                                                                    "table"}
     outputs = eng.read_output()["outputs"]
     assert [o["kind"] for o in outputs].count("dataframe") == 1  # only the read-only one (#128)
     assert "qty" not in json.dumps([o for o in outputs if o["kind"] == "dataframe"])
@@ -120,7 +122,7 @@ def test_fixed_rows_take_edits_but_not_add_or_delete():
     eng = _engine(FIXED_APP)
     w = _editor(eng)
     assert w["identifier"] == "data_editor[0]" and w["constraints"]["dynamic"] is False
-    assert set(w["schema"]["properties"]["value"]["properties"]) == {"edit", "rows", "edits"}
+    assert set(w["schema"]["properties"]["value"]["properties"]) == {"edit", "rows", "edits", "table"}
     eng.set_widget("data_editor[0]", {"edit": {"1": {"qty": 10}}})
     assert _metric(eng) == ["Sum: 11"]
     for op in ({"add": [{"qty": 1}]}, {"delete": [0]}):
@@ -461,3 +463,88 @@ def test_cli_set_takes_the_value_as_read(tmp_path, capsys):
              "edits": {**EMPTY, "edited_rows": {"1": {"qty": 3}}}}
     assert main(["call", str(app), "--set", f"cart={json.dumps(value)}", "--read"]) == 0
     assert "Total: 70" in capsys.readouterr().out
+
+
+# -- the grid as a browser shows it, edits applied (#242) ---------------------------------------
+SAVE_APP = (
+    "import streamlit as st, pandas as pd\n"
+    "df = pd.DataFrame({'item': ['a', 'b', 'c'], 'qty': [1, 2, 3]})\n"
+    "ed = st.data_editor(df, num_rows='dynamic', key='grid')\n"
+    "if st.button('Save'):\n"
+    "    st.success('Saved')  # the app never renders the edited table\n"
+)
+
+
+def test_table_is_the_grid_with_the_edits_applied():
+    eng = _engine(SAVE_APP)
+    eng.set_widget("grid", {"edit": {"0": {"qty": 99}, "2": {"item": "z"}},
+                            "add": [{"item": "d", "qty": 4}, {"item": "e"}], "delete": [1]})
+    v = _as_received(_editor(eng))
+    assert v["table"] == [{"item": "a", "qty": 99}, {"item": "z", "qty": 3},
+                          {"item": "d", "qty": 4}, {"item": "e", "qty": None}]
+    assert v["rows"] == [{"item": "a", "qty": 1}, {"item": "b", "qty": 2},
+                         {"item": "c", "qty": 3}]  # unchanged: still the app's data
+
+
+def test_table_follows_edits_to_an_added_row_and_a_reset():
+    eng = _engine(SAVE_APP)
+    eng.set_widget("grid", {"add": [{"item": "d", "qty": 4}]})
+    eng.set_widget("grid", {"edit": {"3": {"qty": 40}}})  # row 3 is the added row
+    assert _editor(eng)["value"]["table"][-1] == {"item": "d", "qty": 40}
+    eng.set_widget("grid", None)
+    assert _editor(eng)["value"]["table"] == _editor(eng)["value"]["rows"]
+
+
+def test_the_value_with_table_round_trips_and_stays_valid():
+    eng = _engine(SAVE_APP)
+    eng.set_widget("grid", {"edit": {"0": {"qty": 99}}, "add": [{"item": "d", "qty": 4}],
+                            "delete": [1]})
+    read = _as_received(_editor(eng))
+    _validate(_editor(eng))
+    eng.set_widget("grid", None)
+    eng.set_widget("grid", read)  # sent back whole, table included: restores the same grid
+    assert _as_received(_editor(eng)) == read
+
+
+def test_a_change_made_only_to_table_is_refused_not_dropped():
+    from streamlit_mcp.runtime import RuntimeError_
+    eng = _engine(SAVE_APP)
+    read = _as_received(_editor(eng))
+    read["table"][0]["qty"] = 50
+    with pytest.raises(RuntimeError_, match='"table" of .* is read-only'):
+        eng.set_widget("grid", read)
+    assert _editor(eng)["value"]["table"][0]["qty"] == 1
+
+
+def test_a_malformed_edit_beside_table_gets_the_row_error():
+    from streamlit_mcp.runtime import RuntimeError_
+    eng = _engine(SAVE_APP)
+    read = _as_received(_editor(eng))
+    read["edits"]["edited_rows"] = {"x": {"qty": 1}}
+    with pytest.raises(RuntimeError_, match="not a row number"):
+        eng.set_widget("grid", read)
+
+
+def test_table_is_held_with_a_form_field_until_submit():
+    eng = _engine(FORM_APP)
+    eng.set_widget("fe", {"edit": {"0": {"x": 4}}})
+    assert _editor(eng)["value"]["table"] == [{"x": 4}]  # what the browser grid shows
+    assert _metric(eng) == ["X: 1"]  # the app hasn't seen it yet
+
+
+def test_mcp_list_widgets_carries_table(tmp_path):
+    from fastmcp import Client
+
+    from streamlit_mcp.server import build_server
+    app = tmp_path / "save.py"
+    app.write_text(SAVE_APP)
+
+    async def drive():
+        async with Client(build_server(str(app))) as c:
+            await c.call_tool("set_widget", {"identifier": "grid",
+                                             "value": {"edit": {"0": {"qty": 99}}}})
+            res = await c.call_tool("list_widgets", {})
+            return json.loads(res.content[0].text)
+
+    w = next(w for w in asyncio.run(drive())["widgets"] if w["identifier"] == "grid")
+    assert w["value"]["table"][0] == {"item": "a", "qty": 99}
