@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.1 (2026-12-07)
+
+- **Docs:** the README's trust model showed `GET /health` answering `{"status": "ok"}` and said it
+  revealed nothing else, but it answers `{"status": "ok", "server": "streamlit-mcp"}` (#248). The
+  `server` field is deliberate (since 0.11.0) and names only the product, as `initialize` does; the
+  README now shows the real body and what it leaves out. docs/security.md was already right, and a
+  test now checks both against the endpoint.
+
 ## 0.19.0 (2026-12-06)
 
 - **New:** an `st.data_editor`'s value includes `table`, the grid as a browser shows it: the
