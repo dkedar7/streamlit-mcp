@@ -35,6 +35,18 @@ def test_health_reveals_nothing_a_token_protects():
     assert "SEKRET" not in body and "sample_app" not in body and "version" not in body
 
 
+@pytest.mark.parametrize("doc", ["README.md", "docs/security.md"])
+def test_the_docs_show_the_body_the_endpoint_sends(doc):
+    """The README's trust model showed {"status": "ok"} and said it revealed nothing else (#248)."""
+    import json
+    import re
+    with _client("http") as client:
+        body = json.dumps(client.get("/health").json(), separators=(", ", ": "))
+    text = re.sub(r"\s+", " ", (Path(__file__).parent.parent / doc).read_text(encoding="utf-8"))
+    assert body in text
+    assert "reveals nothing else" not in text
+
+
 def test_the_mcp_endpoint_still_requires_the_token():
     """Mounting /health must not open the MCP endpoint itself."""
     body = {"jsonrpc": "2.0", "id": 1, "method": "initialize",

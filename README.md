@@ -168,8 +168,9 @@ non-zero on an app exception (for CI/scripts).
   must send `Authorization: Bearer <T>` — a missing or wrong token gets `401` before any tool
   runs. A non-loopback host is allowed **only** with a token set; without one, `serve` binds
   `127.0.0.1` only and refuses a non-loopback host (fail closed). stdio is local and
-  unauthenticated. `GET /health` (or `/healthz`) answers `200 {"status": "ok"}` without a token,
-  for a liveness probe; it reveals nothing else.
+  unauthenticated. `GET /health` (or `/healthz`) answers `200 {"status": "ok", "server":
+  "streamlit-mcp"}` without a token, for a liveness probe. It names the server, as `initialize`
+  does, but nothing a token guards: no app path, state, outputs or versions.
 - **`serve` reports what it's enforcing.** On startup it prints a short block to stderr (stdout
   stays the JSON-RPC channel): the app, the transport with its connect and `/health` URLs, whether
   a bearer token is required, and the active guardrails. A `--bearer-token` passed with stdio is
