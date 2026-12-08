@@ -163,6 +163,10 @@ SUPPORTED_KINDS = (
 # what separates it from a read-only st.dataframe is the proto's editing_mode (#204).
 _EDITABLE_MODES = ("FIXED", "DYNAMIC")
 _EMPTY_EDITS = {"edited_rows": {}, "added_rows": [], "deleted_rows": []}
+# data_editor column types a browser edits with a picker (#250): the ISO form each takes,
+# and the JSON Schema string format advertised for it.
+_TEMPORAL_CELLS = {"datetime": "YYYY-MM-DDTHH:MM:SS", "date": "YYYY-MM-DD", "time": "HH:MM:SS"}
+_TEMPORAL_FORMATS = {"datetime": "date-time", "date": "date", "time": "time"}
 _NO_DEFAULT = object()  # a widget whose default couldn't be read (see _widget_default)
 
 # st.pills and st.segmented_control are the SAME element in the tree — both arrive typed
@@ -467,16 +471,27 @@ class AppTestRuntime:
 
     @staticmethod
     def _column_types(el) -> dict:
-        """{column: JSON type} for an editor's columns whose cells a browser user can only fill
-        with one type: integer, number, boolean, or string (an object column holding only
-        strings). The one source for both the advertised schema and the write check (#218).
-        Other columns (dates, categories, mixed) are left out and not checked."""
+        """{column: type} for an editor's columns whose cells a browser user can only fill with
+        one type: integer, number, boolean, or string (an object column holding only strings), and
+        datetime, date or time, which a browser edits with a picker (#250). The one source for
+        both the advertised schema and the write check (#218). Other columns (categories, mixed)
+        are left out and not checked."""
+        import datetime as dt
         from pandas.api import types as pt
         df = getattr(el, "value", None)
         out: dict = {}
         for c in getattr(df, "columns", []):
             col = df[c]
-            if pt.is_bool_dtype(col):
+            vals = col.dropna() if pt.is_object_dtype(col) else ()
+            if pt.is_datetime64_any_dtype(col):
+                out[str(c)] = "datetime"
+            elif len(vals) and all(isinstance(v, dt.datetime) for v in vals):
+                out[str(c)] = "datetime"
+            elif len(vals) and all(isinstance(v, dt.date) for v in vals):
+                out[str(c)] = "date"
+            elif len(vals) and all(isinstance(v, dt.time) for v in vals):
+                out[str(c)] = "time"
+            elif pt.is_bool_dtype(col):
                 out[str(c)] = "boolean"
             elif pt.is_integer_dtype(col):
                 out[str(c)] = "integer"
@@ -570,6 +585,19 @@ class AppTestRuntime:
             if isinstance(v, bool):
                 return v
             want = "true or false"
+        elif typ in _TEMPORAL_CELLS:
+            # Streamlit parses these cells with pd.Timestamp and stores NaT, logging only a
+            # stderr warning, when that fails; a browser's picker only sends an ISO string.
+            import pandas as pd
+            fmt = _TEMPORAL_CELLS[typ]
+            if isinstance(v, str) and v.strip().lower() not in ("now", "today"):
+                try:
+                    if not pd.isna(pd.Timestamp(v)):
+                        return v
+                except (ValueError, TypeError, OverflowError):
+                    pass
+            raise RuntimeError_(f"{column} in {where} must be a valid {typ} as an ISO string "
+                                f"({fmt}); got {v!r}")
         else:
             if isinstance(v, str):
                 return v

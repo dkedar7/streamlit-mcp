@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.19.2 (2026-12-08)
+
+- **Fix:** an `st.data_editor` date, datetime or time column now checks its cells (#250). An
+  unparseable value such as `"not_a_date"`, `"2026-13-99"` or `12345` was accepted, stored in the
+  edits, and reported as success (CLI exit 0 even with `--strict`, MCP `isError` false), while
+  Streamlit turned it into an empty cell with only a stderr traceback. A browser's date picker
+  can't produce it. It's now rejected up front with the edits so far left intact, as number
+  columns have been since 0.15.1 (#218).
+  - A cell takes an ISO string (`"2026-01-15"`, `"2026-01-15T09:30:00"`, `"09:30:00"`), or `null`
+    to clear it. The check is Streamlit's own parse (`pd.Timestamp`), so any string Streamlit
+    stores correctly is accepted; `"now"`/`"today"` are refused because they aren't a fixed date.
+  - `constraints.column_types` lists these columns as `datetime`, `date` or `time`, and the
+    schema gives each cell `{"type": ["string", "null"], "format": "date-time"|"date"|"time"}`.
+    Previously the column was in the schema's column list but had no type.
+  - `DateColumn`/`DatetimeColumn` `min_value`/`max_value` in `column_config` aren't checked yet.
+
 ## 0.19.1 (2026-12-07)
 
 - **Docs:** the README's trust model showed `GET /health` answering `{"status": "ok"}` and said it
