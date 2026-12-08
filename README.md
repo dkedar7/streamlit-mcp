@@ -116,7 +116,8 @@ An `st.data_editor` reports the app's original `rows`, the `edits` applied so fa
 as the grid shows it (the rows with the edits applied), and takes
 `{"edit": {"0": {"qty": 5}}, "add": [{"qty": 1}], "delete": [1]}` (row numbers are positions in the
 app's data; edits accumulate; `null` resets it). A cell value that doesn't fit its column's type
-is rejected, as in a browser, and so is one outside a `SelectboxColumn`'s options or a
+is rejected, as in a browser (a date, datetime or time cell takes an ISO string), and so is one
+outside a `SelectboxColumn`'s options or a
 `NumberColumn`'s bounds. A disabled editor, or a disabled column, can't be edited. `table` is the
 grid's own state; what the app does with the edited frame, read from what the app renders.
 

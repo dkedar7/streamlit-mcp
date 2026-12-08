@@ -197,9 +197,10 @@ def test_column_types_are_advertised_in_constraints_and_schema():
     """An agent learns each column's cell type up front, from one source (#218)."""
     w = _editor(_engine(TYPED_APP))
     types = {"item": "string", "qty": "integer", "price": "number", "ok": "boolean"}
-    assert w["constraints"]["column_types"] == types  # the datetime column isn't checked
+    assert w["constraints"]["column_types"] == {**types, "when": "datetime"}  # #250
     cell = w["schema"]["properties"]["value"]["properties"]["edit"]["additionalProperties"]
-    assert cell["properties"] == {k: {"type": [t, "null"]} for k, t in types.items()}
+    assert cell["properties"] == {**{k: {"type": [t, "null"]} for k, t in types.items()},
+                                  "when": {"type": ["string", "null"], "format": "date-time"}}
 
 
 @pytest.mark.parametrize("bad, msg", [
@@ -548,3 +549,92 @@ def test_mcp_list_widgets_carries_table(tmp_path):
 
     w = next(w for w in asyncio.run(drive())["widgets"] if w["identifier"] == "grid")
     assert w["value"]["table"][0] == {"item": "a", "qty": 99}
+
+
+DATES_APP = (
+    "import streamlit as st, pandas as pd, datetime as dt\n"
+    "df = pd.DataFrame({'task': ['a', 'b'], 'due': pd.to_datetime(['2026-01-15', '2026-01-16']),\n"
+    "                   'day': [dt.date(2026, 1, 15), dt.date(2026, 1, 16)],\n"
+    "                   'at': [dt.time(9, 30), dt.time(10, 0)]})\n"
+    "e = st.data_editor(df, key='g', num_rows='dynamic')\n"
+    "st.write('|'.join(str(v) for v in e.iloc[0][['due', 'day', 'at']]))\n"
+    "st.metric('Rows', len(e))\n"
+)
+
+
+def _text(eng):
+    return [o["text"] for o in eng.read_output()["outputs"] if o["kind"] == "markdown"]
+
+
+def test_date_columns_are_advertised_with_their_iso_format():
+    """A date, datetime or time column is typed in constraints and the schema (#250)."""
+    w = _editor(_engine(DATES_APP))
+    assert w["constraints"]["column_types"] == {"task": "string", "due": "datetime",
+                                                "day": "date", "at": "time"}
+    cell = w["schema"]["properties"]["value"]["properties"]["edit"]["additionalProperties"]
+    assert cell["properties"]["due"] == {"type": ["string", "null"], "format": "date-time"}
+    assert cell["properties"]["day"] == {"type": ["string", "null"], "format": "date"}
+    assert cell["properties"]["at"] == {"type": ["string", "null"], "format": "time"}
+
+
+@pytest.mark.parametrize("bad, msg", [
+    ({"edit": {"0": {"due": "not_a_date"}}}, "due in edit of row 0 must be a valid datetime"),
+    ({"edit": {"0": {"due": 12345}}}, "due in edit of row 0 must be a valid datetime"),
+    ({"edit": {"0": {"due": "now"}}}, "must be a valid datetime"),
+    ({"edit": {"0": {"day": "2026-13-99"}}}, "day in edit of row 0 must be a valid date"),
+    ({"edit": {"1": {"at": "noon"}}}, "at in edit of row 1 must be a valid time"),
+    ({"add": [{"task": "c", "due": "soon"}]}, "due in added row 0 must be a valid datetime"),
+])
+def test_an_invalid_date_cell_is_rejected_atomically(bad, msg):
+    """Streamlit stores an unparseable date as NaT with only a stderr traceback, and the call
+    reported success; a browser's date picker can't produce it (#250)."""
+    from streamlit_mcp.runtime import RuntimeError_
+    eng = _engine(DATES_APP)
+    eng.set_widget("g", {"edit": {"1": {"task": "z"}}})
+    before = _editor(eng)["value"]["edits"]
+    with pytest.raises(RuntimeError_, match=msg):
+        eng.set_widget("g", bad)
+    assert _editor(eng)["value"]["edits"] == before
+    assert _metric(eng) == ["Rows: 2"]
+
+
+def test_valid_iso_date_cells_are_accepted_and_reach_the_app():
+    eng = _engine(DATES_APP)
+    eng.set_widget("g", {"edit": {"0": {"due": "2026-02-01T10:00:00", "day": "2026-03-04",
+                                        "at": "14:15:00"}},
+                         "add": [{"task": "c", "due": "2026-05-05"}]})
+    assert _text(eng) == ["2026-02-01 10:00:00|2026-03-04|14:15:00"]
+    assert _metric(eng) == ["Rows: 3"]
+    eng.set_widget("g", {"edit": {"0": {"due": None}}})  # null clears a cell, as in a browser
+    assert _text(eng)[0].startswith("NaT|")
+
+
+def test_the_read_value_still_round_trips_with_date_columns():
+    eng = _engine(DATES_APP)
+    eng.set_widget("g", {"edit": {"0": {"day": "2026-03-04"}}})
+    value = _editor(eng)["value"]
+    eng.set_widget("g", value)
+    assert _editor(eng)["value"]["edits"] == value["edits"]
+
+
+def test_cli_strict_and_mcp_reject_an_invalid_date(tmp_path, capsys):
+    from fastmcp import Client
+
+    from streamlit_mcp.cli import main
+    from streamlit_mcp.server import build_server
+    app = tmp_path / "dates.py"
+    app.write_text(DATES_APP)
+    bad = json.dumps({"edit": {"0": {"due": "not_a_date"}}})
+    assert main(["call", str(app), "--set", f"g={bad}", "--strict", "--read"]) == 1
+    assert "must be a valid datetime" in capsys.readouterr().err
+
+    async def go():
+        async with Client(build_server(str(app))) as c:
+            r = await c.call_tool("set_widget", {"identifier": "g", "value": json.loads(bad)},
+                                  raise_on_error=False)
+            w = await c.call_tool("list_widgets", {})
+            return r.is_error, json.loads(w.content[0].text)
+
+    is_error, widgets = asyncio.run(go())
+    assert is_error
+    assert widgets["widgets"][0]["value"]["edits"]["edited_rows"] == {}

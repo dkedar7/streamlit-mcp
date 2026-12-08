@@ -12,7 +12,8 @@ import datetime
 import re
 from typing import Any
 
-from .runtime import BUTTON_GROUP_KINDS, RuntimeSnapshot, WidgetSnapshot, advertised_identifier
+from .runtime import (BUTTON_GROUP_KINDS, _TEMPORAL_FORMATS, RuntimeSnapshot, WidgetSnapshot,
+                      advertised_identifier)
 
 # Widgets that take a value via set_widget vs. the action-only button.
 ACTION_KINDS = ("button",)
@@ -221,6 +222,13 @@ def _make_nullable(value_schema: dict) -> dict:
     return s
 
 
+def _cell_schema(typ: str) -> dict:
+    """A data_editor cell's schema from its column type; a date/time cell is an ISO string (#250)."""
+    if typ in _TEMPORAL_FORMATS:
+        return {"type": ["string", "null"], "format": _TEMPORAL_FORMATS[typ]}
+    return {"type": [typ, "null"]}
+
+
 def tool_schema_for(model: dict) -> dict:
     """A JSON-schema-ish input schema for setting/invoking this widget."""
     kind = model["kind"]
@@ -270,7 +278,7 @@ def tool_schema_for(model: dict) -> dict:
         locked = set(c.get("disabled_columns") or [])  # read-only columns aren't writable (#223)
         cols = [k for k in c.get("columns", []) if k not in locked]
         types, rules = c.get("column_types") or {}, c.get("column_rules") or {}
-        props: dict = {k: {"type": [t, "null"]} for k, t in types.items() if k not in locked}
+        props: dict = {k: _cell_schema(t) for k, t in types.items() if k not in locked}
         for k, r in rules.items():  # column_config options / bounds (#220)
             if k in locked:
                 continue
