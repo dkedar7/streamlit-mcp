@@ -9,6 +9,11 @@
   send `Authorization: Bearer <T>` — a missing or wrong token gets `401` before any tool runs. A
   non-loopback host is allowed **only** with a token set; without one, `serve` binds `127.0.0.1`
   only and refuses a non-loopback host (fail closed). stdio is local and unauthenticated.
+- **Keep the token out of the command line.** A `--bearer-token` value is visible to anyone on
+  the host in the process list (`ps`) and is kept in shell history. `--bearer-token-env VAR` reads
+  it from an environment variable instead, and `--bearer-token-file PATH` from the first line of a
+  file (a Docker or Kubernetes secret mount, say). Give only one source. A named source that is
+  unset or empty stops `serve` with an error rather than starting it without auth.
 - **`serve` prints its effective auth and guardrails to stderr at startup**, built from the same
   guard the engine enforces, so you can confirm the flags took effect. A `--bearer-token` given with
   stdio is reported as having no effect (#146). The token is never printed.
@@ -23,6 +28,10 @@ streamlit-mcp serve app.py --transport http --port 8000 --bearer-token "$TOKEN"
 
 # public host is allowed only because a token gates access
 streamlit-mcp serve app.py --transport http --host 0.0.0.0 --bearer-token "$TOKEN"
+
+# the same, with the token kept out of argv (ps, shell history)
+streamlit-mcp serve app.py --transport http --host 0.0.0.0 --bearer-token-env MCP_TOKEN
+streamlit-mcp serve app.py --transport http --host 0.0.0.0 --bearer-token-file /run/secrets/mcp
 ```
 
 ## Guardrails
