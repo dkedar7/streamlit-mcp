@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.3 (2026-12-10)
+
+- **Fix:** an `st.data_editor` date column's cells read as a date, `"2026-01-15"`, in `rows` and
+  `table` (#252). pandas wrote them as a midnight datetime, `"2026-01-15T00:00:00.000"`, which
+  failed the `format: "date"` the cell schema has advertised since 0.19.2, so the value as read
+  wasn't valid against its own schema. Datetime and time columns were already right, and the
+  value still round-trips through `set_widget`.
+
 ## 0.19.2 (2026-12-08)
 
 - **Fix:** an `st.data_editor` date, datetime or time column now checks its cells (#250). An

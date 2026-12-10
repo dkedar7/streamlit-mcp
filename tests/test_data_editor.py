@@ -638,3 +638,23 @@ def test_cli_strict_and_mcp_reject_an_invalid_date(tmp_path, capsys):
     is_error, widgets = asyncio.run(go())
     assert is_error
     assert widgets["widgets"][0]["value"]["edits"]["edited_rows"] == {}
+
+
+def test_a_date_cell_reads_as_a_date_and_fits_its_own_schema():
+    """A date column's cell read as "2026-01-15T00:00:00.000", which fails the format "date"
+    its own schema advertises; it reads as the date a write takes (#252)."""
+    jsonschema = pytest.importorskip("jsonschema")
+    eng = _engine(DATES_APP)
+    eng.set_widget("g", {"add": [{"task": "c", "day": "2026-05-05"}]})
+    w = _editor(eng)
+    rows, table = w["value"]["rows"], w["value"]["table"]
+    assert [r["day"] for r in rows] == ["2026-01-15", "2026-01-16"]
+    assert [r["day"] for r in table] == ["2026-01-15", "2026-01-16", "2026-05-05"]
+    assert rows[0]["at"] == "09:30:00" and rows[0]["due"].startswith("2026-01-15T00:00:00")
+    cell = w["schema"]["properties"]["value"]["properties"]["edit"]["additionalProperties"]
+    checker = jsonschema.Draft202012Validator.FORMAT_CHECKER
+    for col in ("day", "due", "at"):
+        for r in rows:
+            jsonschema.validate(r[col], cell["properties"][col], format_checker=checker)
+    eng.set_widget("g", w["value"])  # still round-trips
+    assert _editor(eng)["value"] == w["value"]
