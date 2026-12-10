@@ -458,16 +458,25 @@ class AppTestRuntime:
         except Exception:
             return None
 
-    @staticmethod
-    def _table_rows(el) -> list:
+    @classmethod
+    def _table_rows(cls, el) -> list:
         """The editor's ORIGINAL rows as JSON records: AppTest only ever holds the data the app
         passed in. The grid with its edits applied is reported beside it as ``table``."""
         import json
         df = getattr(el, "value", None)
         try:
-            return json.loads(df.to_json(orient="records", date_format="iso"))
+            rows = json.loads(df.to_json(orient="records", date_format="iso"))
         except Exception:
             return []
+        # pandas writes a date as a midnight datetime; a date column's cell is "YYYY-MM-DD", the
+        # form its schema advertises and a write takes (#252).
+        for c, typ in cls._column_types(el).items():
+            if typ != "date" or c not in df.columns:
+                continue
+            for row, v in zip(rows, df[c]):
+                if c in row and hasattr(v, "isoformat") and row[c] is not None:
+                    row[c] = v.isoformat()
+        return rows
 
     @staticmethod
     def _column_types(el) -> dict:
