@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import shlex
 import sys
@@ -65,6 +66,38 @@ def build_guardrails(args: argparse.Namespace) -> Optional[Guardrails]:
         bearer_token=bearer,
         redact_keys=set(redact) if redact else None,
     )
+
+
+def resolve_bearer_token(args: argparse.Namespace) -> None:
+    """Set ``args.bearer_token`` from ``--bearer-token-env``/``--bearer-token-file`` (#253).
+
+    A token on the command line is visible to anyone on the host (``ps``) and kept in shell
+    history; these read it from an environment variable or a file instead. Only one source may
+    be given, and a named source that is missing or empty is an error, never "no auth". The
+    token itself never appears in a message."""
+    env = getattr(args, "bearer_token_env", None)
+    path = getattr(args, "bearer_token_file", None)
+    given = [f for f, v in (("--bearer-token", getattr(args, "bearer_token", None)),
+                            ("--bearer-token-env", env), ("--bearer-token-file", path))
+             if v is not None]
+    if len(given) > 1:
+        raise ValueError(f"pass only one of {', '.join(given)}: each sets the bearer token")
+    if env is not None:
+        token = os.environ.get(env, "").strip()
+        if not token:
+            raise ValueError(f"--bearer-token-env {env}: that environment variable is not set "
+                             "or is empty")
+        args.bearer_token = token
+    elif path is not None:
+        try:
+            lines = Path(path).expanduser().read_text(encoding="utf-8").splitlines()
+        except OSError as e:
+            raise ValueError(f"--bearer-token-file {path}: can't read it "
+                             f"({e.strerror or e})") from None
+        token = lines[0].strip() if lines else ""
+        if not token:
+            raise ValueError(f"--bearer-token-file {path}: its first line is empty")
+        args.bearer_token = token
 
 
 def parse_user(items: Optional[list[str]]) -> Optional[dict]:
@@ -229,6 +262,7 @@ def _with_exception(payload: dict, exception: Optional[str]) -> dict:
 def cmd_serve(args: argparse.Namespace) -> int:
     from .server import serve
     try:
+        resolve_bearer_token(args)
         serve(
             args.app,
             transport=args.transport,
@@ -436,7 +470,8 @@ def _version_string() -> str:
     return version_string()
 
 
-def _add_guard_flags(p: argparse.ArgumentParser, *, bearer: bool) -> None:
+def _add_guard_flags(p: argparse.ArgumentParser, *, bearer: bool,
+                     token_sources: bool = False) -> None:
     p.add_argument("--read-only", dest="read_only", action="store_true",
                    help="block state-changing actions")
     p.add_argument("--allow", action="append",
@@ -450,6 +485,12 @@ def _add_guard_flags(p: argparse.ArgumentParser, *, bearer: bool) -> None:
                        help="require this bearer token on HTTP/SSE (enforced — 401 if the "
                             "Authorization header is missing or wrong; lets you bind a "
                             "non-loopback host)")
+    if token_sources:  # keep the token out of argv, where ps and shell history see it (#253)
+        p.add_argument("--bearer-token-env", dest="bearer_token_env", metavar="VAR",
+                       help="read the bearer token from this environment variable instead")
+        p.add_argument("--bearer-token-file", dest="bearer_token_file", metavar="PATH",
+                       help="read the bearer token from the first line of this file instead "
+                            "(e.g. a mounted secret)")
 
 
 def _add_user_flag(p: argparse.ArgumentParser) -> None:
@@ -483,7 +524,7 @@ def build_parser() -> argparse.ArgumentParser:
                          metavar="N",
                          help="keep at most N client sessions, discarding the least recently "
                               "used (default: unlimited)")
-    _add_guard_flags(p_serve, bearer=True)
+    _add_guard_flags(p_serve, bearer=True, token_sources=True)
     _add_user_flag(p_serve)
     p_serve.set_defaults(func=cmd_serve)
 

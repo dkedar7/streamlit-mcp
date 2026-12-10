@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.20.0 (2026-12-10)
+
+- **New:** `serve --bearer-token-env VAR` and `--bearer-token-file PATH` read the HTTP/SSE bearer
+  token from an environment variable or from the first line of a file (#253). A `--bearer-token`
+  value is visible to anyone on the host in the process list and is kept in shell history.
+  - All three feed the same guard, so the 401 check, the fail-closed non-loopback rule and the
+    startup banner ("bearer token required", never the token) are unchanged.
+  - Give only one source. A named source that is unset, empty or unreadable stops `serve` with an
+    error; it never falls back to running without auth.
+  - Not in this release: `config` still writes the token it's given into the client's header, and
+    no environment variable is read unless named. Both are open questions on #253.
+
 ## 0.19.3 (2026-12-10)
 
 - **Fix:** an `st.data_editor` date column's cells read as a date, `"2026-01-15"`, in `rows` and
