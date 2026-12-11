@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.20.1 (2026-12-11)
+
+- **Fix:** an `st.data_editor` date cell takes only a date (`YYYY-MM-DD`), and a time cell only a
+  time (`HH:MM`, `HH:MM:SS`, optionally with a fraction) (#256). The 0.19.2 check accepted any
+  string pandas could parse, so a date cell took `"09:30:00"` (read as today at 09:30) or
+  `"2026-03-01T09:30:00"`, and a time cell took `"2026-03-01"`, all reported as success. A
+  browser's picker can't produce those, and the stored value failed the column's own `format`.
+  Datetime cells are unchanged.
+
 ## 0.20.0 (2026-12-10)
 
 - **New:** `serve --bearer-token-env VAR` and `--bearer-token-file PATH` read the HTTP/SSE bearer

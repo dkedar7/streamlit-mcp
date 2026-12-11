@@ -75,7 +75,8 @@ rejected without changing anything. So is a cell value that doesn't fit its colu
 browser's cell editor: integer, number, boolean and all-string columns are listed in
 `constraints.column_types` (and in the schema), and `null` clears a cell. Date, datetime and time
 columns are listed as `date`, `datetime` and `time` and take an ISO string (`"2026-01-15"`,
-`"2026-01-15T09:30:00"`, `"09:30:00"`), advertised with the schema's `format`. Other columns, such
+`"2026-01-15T09:30:00"`, `"09:30:00"`), advertised with the schema's `format`. A date cell takes
+only `YYYY-MM-DD` and a time cell only `HH:MM[:SS[.ffffff]]`, the shapes their pickers send. Other columns, such
 as categories or mixed types, are passed through unchecked. The app's `column_config` value rules are enforced too: a
 `SelectboxColumn` cell must be one of its `options`, and a `NumberColumn` cell must be within its
 `min_value`/`max_value`. They're listed in `constraints.column_rules` (and in the schema as

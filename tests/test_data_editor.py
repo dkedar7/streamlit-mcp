@@ -584,6 +584,15 @@ def test_date_columns_are_advertised_with_their_iso_format():
     ({"edit": {"0": {"day": "2026-13-99"}}}, "day in edit of row 0 must be a valid date"),
     ({"edit": {"1": {"at": "noon"}}}, "at in edit of row 1 must be a valid time"),
     ({"add": [{"task": "c", "due": "soon"}]}, "due in added row 0 must be a valid datetime"),
+    # a date cell takes only a date, a time cell only a time, as their pickers send (#256)
+    ({"edit": {"0": {"day": "09:30:00"}}}, "day in edit of row 0 must be a valid date"),
+    ({"edit": {"0": {"day": "2026-03-01T09:30:00"}}}, "must be a valid date"),
+    ({"edit": {"0": {"day": "2026-03-01 09:30"}}}, "must be a valid date"),
+    ({"edit": {"0": {"day": "March 1 2026"}}}, "must be a valid date"),
+    ({"edit": {"0": {"at": "2026-03-01"}}}, "at in edit of row 0 must be a valid time"),
+    ({"edit": {"0": {"at": "2026-03-01T09:30:00"}}}, "must be a valid time"),
+    ({"edit": {"0": {"at": "25:99"}}}, "must be a valid time"),
+    ({"add": [{"task": "c", "day": "09:30"}]}, "day in added row 0 must be a valid date"),
 ])
 def test_an_invalid_date_cell_is_rejected_atomically(bad, msg):
     """Streamlit stores an unparseable date as NaT with only a stderr traceback, and the call
@@ -658,3 +667,19 @@ def test_a_date_cell_reads_as_a_date_and_fits_its_own_schema():
             jsonschema.validate(r[col], cell["properties"][col], format_checker=checker)
     eng.set_widget("g", w["value"])  # still round-trips
     assert _editor(eng)["value"] == w["value"]
+
+
+@pytest.mark.parametrize("col, value", [("day", "2026-03-01"), ("at", "09:30"),
+                                        ("at", "09:30:15"), ("at", "09:30:15.250")])
+def test_a_date_or_time_cell_in_its_own_shape_is_accepted_and_fits_its_schema(col, value):
+    """The accepted value is what the picker sends, so the value as read fits the column's
+    format (#256, the edit-path side of #252)."""
+    jsonschema = pytest.importorskip("jsonschema")
+    eng = _engine(DATES_APP)
+    eng.set_widget("g", {"edit": {"0": {col: value}}})
+    w = _editor(eng)
+    assert w["value"]["table"][0][col] == value
+    if col == "day":
+        cell = w["schema"]["properties"]["value"]["properties"]["edit"]["additionalProperties"]
+        jsonschema.validate(value, cell["properties"][col],
+                            format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
