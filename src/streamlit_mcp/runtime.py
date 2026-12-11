@@ -167,6 +167,10 @@ _EMPTY_EDITS = {"edited_rows": {}, "added_rows": [], "deleted_rows": []}
 # and the JSON Schema string format advertised for it.
 _TEMPORAL_CELLS = {"datetime": "YYYY-MM-DDTHH:MM:SS", "date": "YYYY-MM-DD", "time": "HH:MM:SS"}
 _TEMPORAL_FORMATS = {"datetime": "date-time", "date": "date", "time": "time"}
+# The only shape a date or time picker sends (#256): pd.Timestamp alone also reads "09:30:00" as
+# today at 09:30 and "2026-03-01T09:30" as a date, which a date-only picker can't produce.
+_TEMPORAL_SHAPES = {"date": re.compile(r"\d{4}-\d{2}-\d{2}"),
+                    "time": re.compile(r"\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?")}
 _NO_DEFAULT = object()  # a widget whose default couldn't be read (see _widget_default)
 
 # st.pills and st.segmented_control are the SAME element in the tree — both arrive typed
@@ -599,7 +603,9 @@ class AppTestRuntime:
             # stderr warning, when that fails; a browser's picker only sends an ISO string.
             import pandas as pd
             fmt = _TEMPORAL_CELLS[typ]
-            if isinstance(v, str) and v.strip().lower() not in ("now", "today"):
+            shape = _TEMPORAL_SHAPES.get(typ)
+            if (isinstance(v, str) and v.strip().lower() not in ("now", "today")
+                    and (shape is None or shape.fullmatch(v))):
                 try:
                     if not pd.isna(pd.Timestamp(v)):
                         return v
