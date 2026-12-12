@@ -228,7 +228,7 @@ def test_a_cell_that_misfits_its_column_is_rejected_atomically(bad, msg):
 def test_cells_that_fit_their_column_are_accepted():
     eng = _engine(TYPED_APP)
     eng.set_widget("grid", {"edit": {"0": {"qty": 4.0, "price": 3, "ok": False, "item": "fig"}},
-                            "add": [{"qty": 10, "when": "2026-02-01"}]})
+                            "add": [{"qty": 10, "when": "2026-02-01T00:00:00"}]})
     edits = _editor(eng)["value"]["edits"]
     assert edits["edited_rows"]["0"] == {"qty": 4, "price": 3, "ok": False, "item": "fig"}
     assert _metric(eng) == ["Qty: 16"]
@@ -593,6 +593,12 @@ def test_date_columns_are_advertised_with_their_iso_format():
     ({"edit": {"0": {"at": "2026-03-01T09:30:00"}}}, "must be a valid time"),
     ({"edit": {"0": {"at": "25:99"}}}, "must be a valid time"),
     ({"add": [{"task": "c", "day": "09:30"}]}, "day in added row 0 must be a valid date"),
+    # a datetime cell needs both a date and a time, as its picker sends (#258)
+    ({"edit": {"0": {"due": "2026-05-20"}}}, "due in edit of row 0 must be a valid datetime"),
+    ({"edit": {"0": {"due": "09:30:00"}}}, "must be a valid datetime"),
+    ({"edit": {"0": {"due": "2026-05-20 09:30:00"}}}, "must be a valid datetime"),
+    ({"edit": {"0": {"due": "2026-05-20T25:00:00"}}}, "must be a valid datetime"),
+    ({"add": [{"task": "c", "due": "2026-05-20"}]}, "due in added row 0 must be a valid datetime"),
 ])
 def test_an_invalid_date_cell_is_rejected_atomically(bad, msg):
     """Streamlit stores an unparseable date as NaT with only a stderr traceback, and the call
@@ -611,7 +617,7 @@ def test_valid_iso_date_cells_are_accepted_and_reach_the_app():
     eng = _engine(DATES_APP)
     eng.set_widget("g", {"edit": {"0": {"due": "2026-02-01T10:00:00", "day": "2026-03-04",
                                         "at": "14:15:00"}},
-                         "add": [{"task": "c", "due": "2026-05-05"}]})
+                         "add": [{"task": "c", "due": "2026-05-05T08:00"}]})
     assert _text(eng) == ["2026-02-01 10:00:00|2026-03-04|14:15:00"]
     assert _metric(eng) == ["Rows: 3"]
     eng.set_widget("g", {"edit": {"0": {"due": None}}})  # null clears a cell, as in a browser
@@ -683,3 +689,45 @@ def test_a_date_or_time_cell_in_its_own_shape_is_accepted_and_fits_its_schema(co
         cell = w["schema"]["properties"]["value"]["properties"]["edit"]["additionalProperties"]
         jsonschema.validate(value, cell["properties"][col],
                             format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
+
+
+@pytest.mark.parametrize("value", ["2026-05-20T09:30", "2026-05-20T09:30:15",
+                                   "2026-05-20T09:30:15.250"])
+def test_a_datetime_cell_with_a_date_and_a_time_is_accepted(value):
+    eng = _engine(DATES_APP)
+    eng.set_widget("g", {"edit": {"0": {"due": value}}})
+    assert _editor(eng)["value"]["table"][0]["due"] == value
+    assert not eng.read_output().get("exception")
+
+
+TZ_APP = (
+    "import streamlit as st, pandas as pd\n"
+    "df = pd.DataFrame({'naive': pd.to_datetime(['2026-01-01 09:30']),\n"
+    "                   'utc': pd.to_datetime(['2026-01-01 09:30']).tz_localize('UTC')})\n"
+    "e = st.data_editor(df, key='g')\n"
+    "st.write(str(e['naive'].iloc[0]) + '|' + str(e['utc'].iloc[0]))\n"
+)
+
+
+@pytest.mark.parametrize("col, value", [("naive", "2026-05-20T09:30:00Z"),
+                                        ("naive", "2026-05-20T09:30:00+02:00"),
+                                        ("utc", "2026-05-20T09:30:00")])
+def test_a_utc_offset_that_does_not_match_the_column_is_rejected(col, value):
+    """Streamlit writing an offset into a naive column, or none into an aware one, crashed the
+    app while the set reported success (#258)."""
+    from streamlit_mcp.runtime import RuntimeError_
+    eng = _engine(TZ_APP)
+    with pytest.raises(RuntimeError_, match=f"{col} in edit of row 0 must be a valid datetime"):
+        eng.set_widget("g", {"edit": {"0": {col: value}}})
+    assert not eng.read_output().get("exception")
+
+
+def test_an_aware_column_takes_an_offset_and_a_naive_one_none():
+    eng = _engine(TZ_APP)
+    eng.set_widget("g", {"edit": {"0": {"naive": "2026-05-20T09:30:00",
+                                        "utc": "2026-05-20T09:30:00+02:00"}}})
+    out = eng.read_output()
+    assert not out.get("exception")
+    assert [o["text"] for o in out["outputs"] if o["kind"] == "markdown"] == [
+        "2026-05-20 09:30:00|2026-05-20 07:30:00+00:00"]
+    assert _editor(eng)["constraints"]["column_types"] == {"naive": "datetime", "utc": "datetime"}

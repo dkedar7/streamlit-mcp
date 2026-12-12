@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.20.2 (2026-12-12)
+
+- **Fix:** an `st.data_editor` datetime cell needs both a date and a time,
+  `YYYY-MM-DDTHH:MM[:SS[.f]]`, as its picker sends (#258). A date-only (`"2026-05-20"`) or
+  time-only (`"09:30:00"`) string was accepted as success and stored a value that failed the
+  cell's own `format: "date-time"`. This completes #256 for datetime columns.
+  - **Behavior change:** a date-only string sent to a datetime cell, which 0.19.2-0.20.1
+    accepted, is now refused. Send `"2026-05-20T00:00"` instead.
+  - A UTC offset must match the column. An offset sent to a naive column, or none to a
+    timezone-aware one, crashed the app when Streamlit applied it, while the call reported
+    success; both are now refused up front. `column_types` still lists both kinds as `datetime`.
+
 ## 0.20.1 (2026-12-11)
 
 - **Fix:** an `st.data_editor` date cell takes only a date (`YYYY-MM-DD`), and a time cell only a
