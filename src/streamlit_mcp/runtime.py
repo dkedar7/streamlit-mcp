@@ -165,12 +165,20 @@ _EDITABLE_MODES = ("FIXED", "DYNAMIC")
 _EMPTY_EDITS = {"edited_rows": {}, "added_rows": [], "deleted_rows": []}
 # data_editor column types a browser edits with a picker (#250): the ISO form each takes,
 # and the JSON Schema string format advertised for it.
-_TEMPORAL_CELLS = {"datetime": "YYYY-MM-DDTHH:MM:SS", "date": "YYYY-MM-DD", "time": "HH:MM:SS"}
+_TEMPORAL_CELLS = {"datetime": "YYYY-MM-DDTHH:MM:SS", "date": "YYYY-MM-DD", "time": "HH:MM:SS",
+                   "datetime with a UTC offset": "YYYY-MM-DDTHH:MM:SS+HH:MM"}
 _TEMPORAL_FORMATS = {"datetime": "date-time", "date": "date", "time": "time"}
-# The only shape a date or time picker sends (#256): pd.Timestamp alone also reads "09:30:00" as
-# today at 09:30 and "2026-03-01T09:30" as a date, which a date-only picker can't produce.
+# The only shape each picker sends (#256, #258): pd.Timestamp alone also reads "09:30:00" as
+# today at 09:30 and "2026-03-01T09:30" as a date, which a date-only picker can't produce, and a
+# datetime picker always sends both a date and a time. A UTC offset must match the column: the
+# app crashes when Streamlit writes an offset into a naive column, or none into an aware one.
+_TIME_SHAPE = r"\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?"
+_DATETIME_SHAPE = r"\d{4}-\d{2}-\d{2}T" + _TIME_SHAPE
 _TEMPORAL_SHAPES = {"date": re.compile(r"\d{4}-\d{2}-\d{2}"),
-                    "time": re.compile(r"\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?")}
+                    "time": re.compile(_TIME_SHAPE),
+                    "datetime": re.compile(_DATETIME_SHAPE),
+                    "datetime with a UTC offset": re.compile(_DATETIME_SHAPE
+                                                             + r"(Z|[+-]\d{2}:\d{2})")}
 _NO_DEFAULT = object()  # a widget whose default couldn't be read (see _widget_default)
 
 # st.pills and st.segmented_control are the SAME element in the tree — both arrive typed
@@ -515,6 +523,26 @@ class AppTestRuntime:
                 if len(vals) and all(isinstance(v, str) for v in vals):
                     out[str(c)] = "string"
         return out
+
+    @classmethod
+    def _write_types(cls, el) -> dict:
+        """``_column_types`` for the write check: a datetime column holding timezone-aware values
+        takes a datetime with a UTC offset, and a naive one a datetime without (#258)."""
+        from pandas.api import types as pt
+        df = getattr(el, "value", None)
+        types = cls._column_types(el)
+        for c, typ in types.items():
+            if typ != "datetime" or c not in getattr(df, "columns", []):
+                continue
+            col = df[c]
+            if pt.is_datetime64_any_dtype(col):
+                aware = getattr(col.dt, "tz", None) is not None
+            else:
+                vals = col.dropna()
+                aware = bool(len(vals)) and vals.iloc[0].tzinfo is not None
+            if aware:
+                types[c] = "datetime with a UTC offset"
+        return types
 
     @staticmethod
     def _column_config(el) -> dict:
@@ -1259,7 +1287,7 @@ class AppTestRuntime:
             merged = copy.deepcopy(_EMPTY_EDITS)
         else:
             merged = self._merge_edits(identifier, value, base, n_rows, columns, dynamic,
-                                       self._column_types(el), self._column_rules(el),
+                                       self._write_types(el), self._column_rules(el),
                                        self._disabled_columns(el))
         if form:  # held until the form's submit, like any other form field
             self._hold_for_submit(form, el, merged)
