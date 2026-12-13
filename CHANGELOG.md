@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.0 (2026-12-13)
+
+- **New:** `streamlit-mcp check app.py` writes each widget's reported value back to it and
+  reports PASS or FAIL per widget (#260). A widget fails when `set_widget` refuses its own
+  value, when the write makes the app raise, or when the value read back differs. Buttons
+  aren't clicked. Exit 1 on any failure (or an app exception), so it can gate CI; `--json` for
+  a machine-readable report. On a datetime `st.slider` it reports the known #83 failure.
+
 ## 0.20.2 (2026-12-12)
 
 - **Fix:** an `st.data_editor` datetime cell needs both a date and a time,

@@ -222,9 +222,28 @@ streamlit-mcp call app.py --allow "Name" --set "Age=5"  # allow-list: 'Age' bloc
 streamlit-mcp call app.py --redact access_token --state # that key is dropped from state
 streamlit-mcp inspect app.py --user is_logged_in=true --user email=alice@example.com
 streamlit-mcp inspect app.py --context locale=fr-FR --context timezone=Europe/Paris
+streamlit-mcp check app.py                   # can each widget take back the value it reports?
 streamlit-mcp config app.py                  # MCP client config, app path made absolute
 streamlit-mcp --version
 ```
+
+### Check an app before you hand it to an agent
+
+`check` writes each widget's reported `value` back to it with `set_widget`, the round trip an
+agent depends on, and reports PASS or FAIL per widget:
+
+```text
+$ streamlit-mcp check app.py
+  text_input    Name           PASS
+  slider        DTSlider       FAIL  rejected the value it reports: ...
+1 of 2 settable widgets can't be written back with the value they report.
+```
+
+A widget fails when the write is refused, when it makes the app raise, or when the value read
+back differs. Writing a widget's own value changes nothing, so the check is safe on any app;
+buttons are skipped (`--all` lists them, and disabled widgets). It exits 1 if a widget fails or
+the app raises, so it works as a CI step. `--json` prints `{results: [{identifier, kind, status,
+detail}], checked, failed, exception}`, and `--user`/`--context` work as for `inspect`.
 
 ### Apps behind a login
 
