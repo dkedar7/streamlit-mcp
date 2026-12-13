@@ -464,6 +464,105 @@ def cmd_call(args: argparse.Namespace) -> int:
     return _report_exception(exception, args)
 
 
+def _comparable(value: Any) -> str:
+    """A widget value as the agent receives it, for comparing a read before and after a write."""
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _skip_reason(w: dict) -> Optional[str]:
+    if w.get("action"):
+        return "action (clicked, not set)"
+    if not w.get("supported", True):
+        return "not supported"
+    if w.get("disabled"):
+        return "disabled"
+    return None
+
+
+def check_app(eng: Engine) -> list[dict]:
+    """Write each settable widget's advertised value back to it and read the result (#260).
+
+    The contract an agent relies on is that the ``value`` a widget reports can be sent to
+    ``set_widget`` unchanged. A widget fails when that write raises, when it makes the app raise
+    an exception it didn't have before, or when the value read back differs from what was
+    advertised. Each widget is re-read just before its write, so the value sent is the one an
+    agent would see at that moment; writing a widget's own value changes nothing (no on_change
+    fires), and a failed write is rolled back by the runtime, so one widget can't skew the next.
+    Buttons aren't clicked."""
+    results = []
+    for w0 in eng.list_widgets()["widgets"]:
+        ident, kind = w0["identifier"], w0["kind"]
+        row = {"identifier": ident, "kind": kind}
+        skip = _skip_reason(w0)
+        if skip:
+            results.append({**row, "status": "skip", "detail": skip})
+            continue
+        current = next((w for w in eng.list_widgets()["widgets"]
+                        if w["identifier"] == ident and w["kind"] == kind), None)
+        if current is None:
+            results.append({**row, "status": "fail",
+                            "detail": "disappeared after an earlier widget was written back"})
+            continue
+        advertised = current.get("value")
+        before = eng.read_output().get("exception")
+        try:
+            eng.set_widget(ident, advertised)
+        except Exception as e:
+            results.append({**row, "status": "fail",
+                            "detail": f"rejected the value it reports: {e}"})
+            continue
+        after = eng.read_output().get("exception")
+        if after and after != before:
+            results.append({**row, "status": "fail",
+                            "detail": f"writing back {advertised!r} made the app raise: {after}"})
+            continue
+        back = next((w for w in eng.list_widgets()["widgets"]
+                     if w["identifier"] == ident and w["kind"] == kind), None)
+        if back is None:
+            results.append({**row, "status": "fail",
+                            "detail": f"the widget disappeared after writing back {advertised!r}"})
+        elif _comparable(back.get("value")) != _comparable(advertised):
+            results.append({**row, "status": "fail",
+                            "detail": f"wrote {advertised!r}, read back {back.get('value')!r}"})
+        else:
+            results.append({**row, "status": "pass", "detail": None})
+    return results
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    try:
+        rt = AppTestRuntime(args.app, user=parse_user(args.user),
+                            context=parse_context(args.context))
+        rt.run()
+        eng = Engine(rt, app_path=args.app)  # no guardrails: the check has to write
+        exception = eng.read_output().get("exception")
+        results = check_app(eng)
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    failed = [r for r in results if r["status"] == "fail"]
+    checked = [r for r in results if r["status"] != "skip"]
+    if args.json:
+        print(json.dumps({"results": results, "checked": len(checked), "failed": len(failed),
+                          "exception": exception}, indent=2, default=str))
+    else:
+        for r in results:
+            if r["status"] == "skip" and not args.all:
+                continue
+            line = f"  {r['kind']:<13} {r['identifier']:<14} {r['status'].upper()}"
+            if r["detail"]:
+                line += f"  {r['detail']}"
+            print(line)
+        if exception:
+            print(f"  exception: {exception}")
+        if failed:
+            print(f"{len(failed)} of {len(checked)} settable widgets can't be written back "
+                  "with the value they report.")
+        else:
+            print(f"All {len(checked)} settable widgets accept the value they report.")
+    return 1 if failed or exception else 0
+
+
 # --------------------------------------------------------------------- parser
 def _version_string() -> str:
     from .server import version_string
@@ -570,6 +669,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_guard_flags(p_call, bearer=False)
     _add_user_flag(p_call)
     p_call.set_defaults(func=cmd_call)
+
+    p_check = sub.add_parser(
+        "check", help="write each widget's reported value back to it; exit 1 if any fails")
+    p_check.add_argument("app")
+    p_check.add_argument("--json", action="store_true")
+    p_check.add_argument("--all", action="store_true",
+                         help="also list the widgets it skips (buttons, disabled widgets)")
+    _add_user_flag(p_check)
+    p_check.set_defaults(func=cmd_check)
 
     return parser
 
