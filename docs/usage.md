@@ -103,6 +103,11 @@ edits are held until the submit, like any other field, and `table` shows them as
     `--set "Price=[20, 80]"`, `set_widget("Dates", ["2026-01-01", "2026-01-31"])`. Sending a single
     value to one (or a list to a single-handle widget) is rejected rather than silently dropped.
 
+    Date, time, and datetime `st.slider` values use ISO strings, not epoch numbers. The same
+    strings are accepted on write, including both endpoints for a range slider. For example,
+    `set_widget("Meeting", "2026-04-15T09:30:00")` uses the widget's local time. Temporal sliders
+    list ISO `min` and `max` values in `constraints`, with the step in `step_microseconds`.
+
 !!! note "Forms"
     An `st.form` is driven the way a human drives it: set the fields, then click the form's submit
     button (by its label, e.g. `--click "Submit"`). The submit button is reported as a regular
