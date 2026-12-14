@@ -12,8 +12,8 @@ import datetime
 import re
 from typing import Any
 
-from .runtime import (BUTTON_GROUP_KINDS, _TEMPORAL_FORMATS, RuntimeSnapshot, WidgetSnapshot,
-                      advertised_identifier)
+from .runtime import (BUTTON_GROUP_KINDS, COLOR_PATTERN, _TEMPORAL_FORMATS, RuntimeSnapshot,
+                      WidgetSnapshot, advertised_identifier)
 
 # Widgets that take a value via set_widget vs. the action-only button.
 ACTION_KINDS = ("button",)
@@ -75,11 +75,15 @@ def _constraints(w: WidgetSnapshot) -> dict:
     c: dict = {}
     if w.options is not None:
         c["options"] = list(w.options)
+    # A select_slider's proto min/max/step/INT type count option INDICES, but set_widget takes the
+    # options themselves, so they advertised bounds the write refuses (#125). Its options are its
+    # whole domain.
+    by_index = w.kind == "select_slider"
     for name in ("min", "max", "step"):
         val = getattr(w, name)
-        if val is not None:
+        if val is not None and not by_index:
             c[name] = serialize_value(val)
-    if w.data_type == "INT":
+    if w.data_type == "INT" and not by_index:
         c["integer"] = True  # the proto's declared type, not the current value's (see #161)
     if w.kind == "data_editor":
         c["columns"] = list(w.columns or [])
@@ -270,7 +274,7 @@ def tool_schema_for(model: dict) -> dict:
     elif kind == "time_input":
         value = {"type": "string", "format": "time"}
     elif kind == "color_picker":
-        value = {"type": "string"}
+        value = {"type": "string", "pattern": COLOR_PATTERN}  # what the write enforces (#102)
     elif kind == "button":
         return {"type": "object", "properties": {}, "description": "click action; no value"}
     elif kind == "data_editor":
