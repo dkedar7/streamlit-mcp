@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from pydantic_core import to_jsonable_python
+
 from .decorator import registered_semantic_tools
 from .engine import Engine, guard_semantic_tool
 from .guardrails import Guardrails
@@ -454,6 +456,15 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
                 guard_semantic_tool(build_guardrails(args), args.tool,  # read-only / allow-list
                                     read_only=spec.read_only)
                 result = spec.func(**kwargs)
+                if args.json or not isinstance(result, str):
+                    # Use the same JSON conversion as FastMCP for semantic tool values.
+                    # Keep the existing string fallback for values without JSON representation.
+                    try:
+                        result = to_jsonable_python(result, fallback=str)
+                    except UnicodeDecodeError:
+                        # Binary values are not in MCP's structured JSON.
+                        # Retain the CLI's established representation for them.
+                        pass
         except Exception as e:
             print(str(e), file=sys.stderr)
             return 1

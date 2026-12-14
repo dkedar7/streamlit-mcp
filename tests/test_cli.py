@@ -107,6 +107,38 @@ def test_inspect_json_includes_tools(capsys):
     assert [t["name"] for t in data.get("tools", [])] == ["reset_all"]
 
 
+@pytest.mark.parametrize("extra", [[], ["--json"]], ids=["text", "json"])
+def test_semantic_tool_return_serialization_matches_mcp(capsys, tmp_path, extra):
+    import asyncio
+
+    from fastmcp import Client
+
+    from streamlit_mcp.server import _load_app_semantic_tools, build_server
+
+    app = tmp_path / "semantic_results.py"
+    app.write_text(
+        "from datetime import datetime, timezone\n"
+        "from decimal import Decimal\n"
+        "from streamlit_mcp import mcp_tool\n"
+        "@mcp_tool\n"
+        "def report():\n"
+        "    return {'tags': {'x'}, 'when': datetime(2024, 1, 1, 12, tzinfo=timezone.utc),\n"
+        "            'price': Decimal('9.99'), 'count': 3, 'title': 'ok'}\n",
+        encoding="utf-8",
+    )
+    _load_app_semantic_tools(str(app))
+
+    async def call_mcp():
+        async with Client(build_server(str(app))) as client:
+            return (await client.call_tool("report", {})).structured_content
+
+    payload = asyncio.run(call_mcp())
+    assert payload["tags"] == ["x"]
+    assert "T" in payload["when"]
+    assert _run(["call", str(app), "--tool", "report", *extra]) == 0
+    assert json.loads(capsys.readouterr().out) == payload
+
+
 def test_call_invokes_semantic_tool(capsys):
     assert _run(["call", SEMANTIC_APP, "--tool", "reset_all"]) == 0
     assert json.loads(capsys.readouterr().out) == {"ok": True}
