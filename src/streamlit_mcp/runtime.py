@@ -138,6 +138,11 @@ def _install_seeding_runner() -> None:
     app_test.LocalScriptRunner = _SeedingRunner
 
 # The widget kinds we drive (origin R10). Order is display order.
+# The one color a color_picker takes: #RGB or #RRGGBB. The write check (_validate_color) and the
+# advertised schema (elements.tool_schema_for) both read it, so the schema can't drift from the
+# rule again (#102).
+COLOR_PATTERN = r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"  # used with fullmatch: no trailing \n
+
 SUPPORTED_KINDS = (
     "text_input",
     "number_input",
@@ -1708,13 +1713,13 @@ class AppTestRuntime:
     # raising — the same silent-revert path as an out-of-range number (#12) — so the rollback
     # net never fires. Catch it up front (#31). Verified against AppTest: only 3- or 6-digit
     # hex sticks; "#12345", "#gggggg", "red", "notacolor" all revert.
-    _COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\Z")
+    _COLOR_RE = re.compile(COLOR_PATTERN)
 
     @classmethod
     def _validate_color(cls, kind: str, value: Any) -> None:
         if kind != "color_picker":
             return
-        if not (isinstance(value, str) and cls._COLOR_RE.match(value)):
+        if not (isinstance(value, str) and cls._COLOR_RE.fullmatch(value)):
             raise RuntimeError_(
                 f"{value!r} is not a valid color for color_picker; expected a hex string "
                 "like '#ff0000' or '#f00'"

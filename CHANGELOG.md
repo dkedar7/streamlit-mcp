@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.21.1 (2026-12-14)
+
+- **Fix:** a `color_picker`'s schema now carries the hex rule the write enforces,
+  `pattern: ^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$` (#102). It advertised a bare string, so an
+  agent following it could send `"red"` and be refused.
+- **Fix:** a `select_slider` no longer advertises `min`/`max`/`step`/`integer` in `constraints`
+  (#125). They were option indices, so the advertised `min` of `0` was refused while the options
+  themselves were accepted. Its `options` (and the schema's `enum`) are the whole domain.
+- With these, `check` (#263) no longer passes widgets whose advertised model is wrong in
+  these two ways: the model itself is now right.
+
 ## 0.21.0 (2026-12-13)
 
 - **New:** `streamlit-mcp check app.py` writes each widget's reported value back to it and
