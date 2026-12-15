@@ -209,6 +209,18 @@ JSON. So `--arg n=5` passes the number `5`, exactly what an agent sends as `{"n"
 `--arg 'n="5"'` passes the string. For a parameter with no type annotation, that JSON value is what
 the function receives on both surfaces; annotate the parameter if the type matters.
 
+A semantic tool counts as a write, so `--read-only` blocks it. Declare one that only reads with
+`@mcp_tool(read_only=True)`: it stays callable on a `--read-only` server, MCP clients see its
+`readOnlyHint`, and `inspect` marks it `[read-only]`. `--allow` still gates it by name. The flag is
+your word that the function changes nothing; streamlit-mcp doesn't check it.
+
+```python
+@mcp_tool(read_only=True)
+def list_reports():
+    """Names of the available reports."""
+    return {"reports": ["q1", "q2"]}
+```
+
 ## Drive it from the terminal
 
 The CLI calls the same engine an agent uses over MCP, so behavior matches exactly:

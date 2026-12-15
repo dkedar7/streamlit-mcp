@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.0 (2026-12-15)
+
+- **New:** `@mcp_tool(read_only=True)` declares a semantic tool that only reads (#268). It stays
+  callable on a `--read-only` server (CLI and MCP), carries the MCP `readOnlyHint` annotation,
+  and `inspect` marks it `[read-only]` (`"read_only": true` in `--json`). `--allow` still gates it
+  by name. Undeclared tools are still treated as writes and blocked by `--read-only`, so
+  existing servers behave as before.
+
 ## 0.21.1 (2026-12-14)
 
 - **Fix:** a `color_picker`'s schema now carries the hex rule the write enforces,

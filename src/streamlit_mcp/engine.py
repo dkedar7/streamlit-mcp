@@ -24,14 +24,15 @@ class PermissionDenied(Exception):
     """Raised when a guard blocks a write or a disallowed widget."""
 
 
-def guard_semantic_tool(guard: Optional[Any], name: str) -> None:
+def guard_semantic_tool(guard: Optional[Any], name: str, *, read_only: bool = False) -> None:
     """Read-only / allow-list gate for ``@mcp_tool`` semantic tools, so guardrails cover the
     higher-level action surface too (origin: dogfood #26). Fail closed: since we can't know
-    whether a tool mutates, read-only blocks any tool, and an allow-list blocks a tool whose
-    name isn't listed (``--allow <tool-name>`` opts one back in)."""
+    whether a tool mutates, read-only blocks any tool its author didn't declare
+    ``read_only=True`` (#268), and an allow-list blocks a tool whose name isn't listed
+    (``--allow <tool-name>`` opts one back in), read-only or not."""
     if guard is None:
         return
-    if hasattr(guard, "can_write") and not guard.can_write():
+    if not read_only and hasattr(guard, "can_write") and not guard.can_write():
         raise PermissionDenied("server is in read-only mode")
     if hasattr(guard, "is_allowed") and not guard.is_allowed(name):
         raise PermissionDenied(f"tool {name!r} is not in the allow-list")
