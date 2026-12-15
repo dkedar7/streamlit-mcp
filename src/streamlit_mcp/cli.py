@@ -377,7 +377,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     if exception is None and not args.layout:
         exception = eng.read_output().get("exception")
     # Human<->agent parity: surface @mcp_tool semantic tools the agent sees over MCP.
-    tools = [{"name": s.name, "description": s.description} for s in registered_semantic_tools()]
+    tools = [{"name": s.name, "description": s.description, "read_only": s.read_only}
+             for s in registered_semantic_tools()]
     if tools:
         out["tools"] = tools
     if args.json:
@@ -405,7 +406,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     if tools:
         print("  tools:")
         for t in tools:
-            print(f"    {t['name']:<14} {t['description']}")
+            flag = " [read-only]" if t["read_only"] else ""
+            print(f"    {t['name']:<14} {t['description']}{flag}")
     return _report_exception(exception, args)
 
 
@@ -418,7 +420,8 @@ def cmd_call(args: argparse.Namespace) -> int:
                 names = [s.name for s in registered_semantic_tools()]
                 raise ValueError(f"no semantic tool named {args.tool!r}"
                                  + (f"; available: {names}" if names else ""))
-            guard_semantic_tool(build_guardrails(args), args.tool)  # read-only / allow-list gate
+            guard_semantic_tool(build_guardrails(args), args.tool,  # read-only / allow-list gate
+                                read_only=spec.read_only)
             kwargs = dict(_split_assignment(a) for a in (args.arg or []))
             result = spec.func(**kwargs)
         except Exception as e:
