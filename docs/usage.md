@@ -229,6 +229,7 @@ The CLI calls the same engine an agent uses over MCP, so behavior matches exactl
 streamlit-mcp inspect app.py                 # print the widgets
 streamlit-mcp inspect app.py --layout --json # full layout (widgets, outputs, state, unsupported)
 streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
+streamlit-mcp call app.py --click "Save" --read --state # outputs and session_state together
 streamlit-mcp call app.py --read-only --set "Name=x"   # guardrail: blocked, exit 1
 streamlit-mcp call app.py --allow "Name" --set "Age=5"  # allow-list: 'Age' blocked, exit 1
 streamlit-mcp call app.py --redact access_token --state # that key is dropped from state
