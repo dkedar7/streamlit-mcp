@@ -46,6 +46,18 @@ def test_call_click_and_state(capsys):
     assert "'agent'" in out  # name applied
 
 
+@pytest.mark.parametrize("read_flags", [("--read", "--state"), ("--state", "--read")])
+@pytest.mark.parametrize("json_flags", [(), ("--json",)])
+def test_call_rejects_conflicting_output_modes(capsys, read_flags, json_flags):
+    with pytest.raises(SystemExit) as exc:
+        _run(["call", APP, "--click", "Save", *read_flags, *json_flags])
+    assert exc.value.code == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "not allowed with argument" in result.err
+    assert "--read" in result.err and "--state" in result.err
+
+
 def test_call_typed_values(capsys):
     # JSON-typed values: bool for checkbox, int for number, list for multiselect
     assert _run(["call", APP, "--set", "Agree=true", "--set", "Age=41",
