@@ -664,8 +664,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--tool", help="invoke a @mcp_tool semantic tool by name")
     p_call.add_argument("--arg", action="append",
                         help="key=value argument for --tool (repeatable)")
-    p_call.add_argument("--read", action="store_true", help="print rendered output (default)")
-    p_call.add_argument("--state", action="store_true", help="print session_state instead")
+    output_mode = p_call.add_mutually_exclusive_group()
+    output_mode.add_argument("--read", action="store_true", help="print rendered output (default)")
+    output_mode.add_argument("--state", action="store_true", help="print session_state instead")
     p_call.add_argument("--json", action="store_true")
     p_call.add_argument("--strict", action="store_true",
                         help="exit non-zero if the served app raised an uncaught exception")
