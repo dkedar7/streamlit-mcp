@@ -446,24 +446,32 @@ def cmd_call(args: argparse.Namespace) -> int:
             eng.set_widget(ident, _resolve_value(_set_targets(eng).get(ident), raw))
         for ident in args.click or []:
             eng.click(ident)
-        result = eng.get_state() if args.state else eng.read_output()
+        # --read and --state together means both, not "--state wins" (#270): read_output already
+        # carries the outputs, session_state and exception, as it does for the agent over MCP.
+        both = args.read and args.state
+        state_only = args.state and not both
+        result = eng.get_state() if state_only else eng.read_output()
         # The structured app-level exception (present when the *served app* raised, as opposed to a
         # guardrail/load error). The agent sees it over MCP via read_output/get_layout, and --json
         # carries it, but the text CLI used to drop it — so a crashed app rendered as a clean
         # partial success at exit 0 (#58). get_state() doesn't carry it (parity with MCP get_state),
         # so read it from read_output when we're in --state mode.
-        exception = (result if not args.state else eng.read_output()).get("exception")
+        exception = (result if not state_only else eng.read_output()).get("exception")
     except Exception as e:  # CLI: surface any failure as a clean message + exit 1
         print(str(e), file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(_with_exception(result, exception), indent=2, default=str))
-    elif args.state:
+    elif state_only:
         for k, v in result.items():
             print(f"  {k} = {v!r}")
     else:
         for o in result.get("outputs", []):
             print(f"  [{o['kind']}] {o['text']}")
+        if both:  # the state block as inspect --layout prints it
+            print("  session_state:")
+            for k, v in (result.get("session_state") or {}).items():
+                print(f"    {k} = {v!r}")
     return _report_exception(exception, args)
 
 
@@ -665,7 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--arg", action="append",
                         help="key=value argument for --tool (repeatable)")
     p_call.add_argument("--read", action="store_true", help="print rendered output (default)")
-    p_call.add_argument("--state", action="store_true", help="print session_state instead")
+    p_call.add_argument("--state", action="store_true", help="print session_state instead (with --read, print both)")
     p_call.add_argument("--json", action="store_true")
     p_call.add_argument("--strict", action="store_true",
                         help="exit non-zero if the served app raised an uncaught exception")

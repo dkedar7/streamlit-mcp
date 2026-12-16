@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.1 (2026-12-16)
+
+- **Fix:** `call --read --state` prints both the outputs and session_state (#270). `--state` used
+  to win silently, dropping the outputs, including the result of the action just taken, and in
+  `--json` the `outputs` and `exception` fields too. With both flags, `--json` prints the full
+  `read_output` payload (outputs, session_state, exception), as the agent gets over MCP. Either
+  flag alone behaves as before.
+
 ## 0.22.0 (2026-12-15)
 
 - **New:** `@mcp_tool(read_only=True)` declares a semantic tool that only reads (#268). It stays
