@@ -258,6 +258,15 @@ buttons are skipped (`--all` lists them, and disabled widgets). It exits 1 if a 
 the app raises, so it works as a CI step. `--json` prints `{results: [{identifier, kind, status,
 detail}], checked, failed, exception}`, and `--user`/`--context` work as for `inspect`.
 
+`--click` also clicks each enabled button and form submit button, each in a fresh session, so a
+form submits its fields' reported values. A click fails when it's refused or makes the app raise.
+It's opt-in because a click runs the app's handler, side effects included: an email sent, a row
+written. Buttons that only appear after another action aren't reached.
+
+```bash
+streamlit-mcp check app.py --click   # set round trip + every button and form submit
+```
+
 ### Apps behind a login
 
 An app gated on `st.user` (`if st.user.is_logged_in:`) shows an agent only its logged-out branch,

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.0 (2026-12-17)
+
+- **New:** `check --click` also clicks each enabled button and form submit button, each in a
+  fresh session, and fails one when the click is refused or makes the app raise (#273). A
+  crashing click handler used to pass `check` because buttons were always skipped. Opt-in,
+  because clicks run the app's handlers and their side effects; without it, buttons are still
+  skipped and `check` writes nothing new.
+
 ## 0.22.1 (2026-12-16)
 
 - **Fix:** `call --read --state` prints both the outputs and session_state (#270). `--state` used

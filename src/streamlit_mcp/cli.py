@@ -15,7 +15,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .decorator import registered_semantic_tools
 from .engine import Engine, guard_semantic_tool
@@ -480,9 +480,9 @@ def _comparable(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=str)
 
 
-def _skip_reason(w: dict) -> Optional[str]:
-    if w.get("action"):
-        return "action (clicked, not set)"
+def _skip_reason(w: dict, clicking: bool = False) -> Optional[str]:
+    if w.get("action") and not clicking:
+        return "action (clicked, not set; --click clicks it)"
     if not w.get("supported", True):
         return "not supported"
     if w.get("disabled"):
@@ -490,7 +490,23 @@ def _skip_reason(w: dict) -> Optional[str]:
     return None
 
 
-def check_app(eng: Engine) -> list[dict]:
+def _check_click(fresh: Callable[[], Engine], ident: str) -> tuple[str, Optional[str]]:
+    """Click one button in a session of its own and report whether that made the app fail (#273).
+    A fresh session per click means one button's effect (a wizard step, a cleared form) can't
+    change what the next one starts from, and a form submit sends the fields' reported values."""
+    eng = fresh()
+    before = eng.read_output().get("exception")
+    try:
+        eng.click(ident)
+    except Exception as e:
+        return "fail", f"the click was refused: {e}"
+    after = eng.read_output().get("exception")
+    if after and after != before:
+        return "fail", f"clicking made the app raise: {after}"
+    return "pass", None
+
+
+def check_app(eng: Engine, fresh: Optional[Callable[[], Engine]] = None) -> list[dict]:
     """Write each settable widget's advertised value back to it and read the result (#260).
 
     The contract an agent relies on is that the ``value`` a widget reports can be sent to
@@ -499,14 +515,19 @@ def check_app(eng: Engine) -> list[dict]:
     advertised. Each widget is re-read just before its write, so the value sent is the one an
     agent would see at that moment; writing a widget's own value changes nothing (no on_change
     fires), and a failed write is rolled back by the runtime, so one widget can't skew the next.
-    Buttons aren't clicked."""
+    Buttons aren't clicked unless ``fresh`` is given (``check --click``): each is then clicked in
+    a new session from ``fresh()``, since a click can have real side effects."""
     results = []
     for w0 in eng.list_widgets()["widgets"]:
         ident, kind = w0["identifier"], w0["kind"]
         row = {"identifier": ident, "kind": kind}
-        skip = _skip_reason(w0)
+        skip = _skip_reason(w0, clicking=fresh is not None)
         if skip:
             results.append({**row, "status": "skip", "detail": skip})
+            continue
+        if w0.get("action"):
+            status, detail = _check_click(fresh, ident)
+            results.append({**row, "status": status, "detail": detail})
             continue
         current = next((w for w in eng.list_widgets()["widgets"]
                         if w["identifier"] == ident and w["kind"] == kind), None)
@@ -542,12 +563,16 @@ def check_app(eng: Engine) -> list[dict]:
 
 def cmd_check(args: argparse.Namespace) -> int:
     try:
-        rt = AppTestRuntime(args.app, user=parse_user(args.user),
-                            context=parse_context(args.context))
-        rt.run()
-        eng = Engine(rt, app_path=args.app)  # no guardrails: the check has to write
+        user, context = parse_user(args.user), parse_context(args.context)
+
+        def fresh() -> Engine:
+            rt = AppTestRuntime(args.app, user=user, context=context)
+            rt.run()
+            return Engine(rt, app_path=args.app)  # no guardrails: the check has to write
+
+        eng = fresh()
         exception = eng.read_output().get("exception")
-        results = check_app(eng)
+        results = check_app(eng, fresh if args.click else None)
     except Exception as e:
         print(str(e), file=sys.stderr)
         return 1
@@ -567,8 +592,11 @@ def cmd_check(args: argparse.Namespace) -> int:
         if exception:
             print(f"  exception: {exception}")
         if failed:
-            print(f"{len(failed)} of {len(checked)} settable widgets can't be written back "
+            print(f"{len(failed)} of {len(checked)} checked widgets failed." if args.click else
+                  f"{len(failed)} of {len(checked)} settable widgets can't be written back "
                   "with the value they report.")
+        elif args.click:
+            print(f"All {len(checked)} checked widgets pass, buttons included.")
         else:
             print(f"All {len(checked)} settable widgets accept the value they report.")
     return 1 if failed or exception else 0
@@ -687,6 +715,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--json", action="store_true")
     p_check.add_argument("--all", action="store_true",
                          help="also list the widgets it skips (buttons, disabled widgets)")
+    p_check.add_argument("--click", action="store_true",
+                         help="also click each button and form submit, each in a fresh session, "
+                              "and fail if that makes the app raise. Clicks run the app's "
+                              "handlers, side effects included")
     _add_user_flag(p_check)
     p_check.set_defaults(func=cmd_check)
 
