@@ -19,6 +19,8 @@ streamlit-mcp inspect app.py
 streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
 # preflight: can an agent set every widget to the value it reports? (exit 1 if not)
 streamlit-mcp check app.py
+# the same check through a real MCP client, handshake included
+streamlit-mcp check app.py --mcp
 # an app behind st.login: present a logged-in user
 streamlit-mcp serve app.py --user is_logged_in=true --user email=alice@example.com
 # an app that varies by locale or timezone: present a browser's context
