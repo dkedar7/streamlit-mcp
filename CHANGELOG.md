@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.24.0 (2026-12-18)
+
+- **New:** `check --mcp` runs the check over the MCP protocol (#275). An in-memory FastMCP
+  client connects to the server `serve` builds, so each `list_widgets`, `set_widget`, `click`
+  and `read_output` goes through JSON-RPC, FastMCP's argument validation and its serialization;
+  no subprocess, no port. It also checks the handshake: `initialize` names this version, and
+  `list_tools` advertises the core tools and every `@mcp_tool`, with `readOnlyHint` on the
+  read-only ones. A server `serve` can't build (an `@mcp_tool` FastMCP rejects) used to pass
+  `check`; it now fails `check --mcp`. `--json` adds a `protocol` list. Without `--mcp`,
+  `check` is unchanged.
+
 ## 0.23.0 (2026-12-17)
 
 - **New:** `check --click` also clicks each enabled button and form submit button, each in a

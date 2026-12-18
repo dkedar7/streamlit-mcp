@@ -267,6 +267,20 @@ written. Buttons that only appear after another action aren't reached.
 streamlit-mcp check app.py --click   # set round trip + every button and form submit
 ```
 
+`check`, `inspect` and `call` drive the app through the engine directly. `--mcp` runs the same
+check over the MCP protocol instead: FastMCP's in-memory client connects to the server `serve`
+builds, so every call goes through JSON-RPC, FastMCP's argument validation and its result
+serialization, as an agent's calls do. No subprocess, no port. It first checks the handshake:
+`initialize` reports this streamlit-mcp version, and `list_tools` advertises the six core tools
+and every `@mcp_tool` in the app, with `readOnlyHint` on the read-only ones. A server that
+can't be built (an `@mcp_tool` FastMCP can't register, say) fails here the way `serve` would.
+`--json` adds a `protocol` list of `{check, status, detail}`. It combines with `--click`, each
+click on its own connection, and with `--user`/`--context`.
+
+```bash
+streamlit-mcp check app.py --mcp     # the same check, through a real MCP client
+```
+
 ### Apps behind a login
 
 An app gated on `st.user` (`if st.user.is_logged_in:`) shows an agent only its logged-out branch,

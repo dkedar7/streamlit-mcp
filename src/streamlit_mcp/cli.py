@@ -561,27 +561,170 @@ def check_app(eng: Engine, fresh: Optional[Callable[[], Engine]] = None) -> list
     return results
 
 
+CORE_TOOLS = ("list_widgets", "get_layout", "set_widget", "click", "read_output", "get_state")
+
+
+class McpEngine:
+    """The Engine calls ``check_app`` makes, sent over the MCP protocol instead (#275).
+
+    It connects FastMCP's in-memory ``Client`` to a server built the way ``serve`` builds it, so
+    each call goes through JSON-RPC, FastMCP's argument validation and its result serialization:
+    the path a real agent's calls take, which the Engine-based commands never touch. No
+    subprocess, no port. The client lives on an event loop in a background thread so that
+    ``check_app`` can stay synchronous; each instance is one MCP session.
+    """
+
+    def __init__(self, server: Any):
+        import asyncio
+        import concurrent.futures
+        import threading
+
+        from fastmcp import Client
+
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self._thread.start()
+        ready: concurrent.futures.Future = concurrent.futures.Future()
+        self._stop: Any = None
+
+        async def hold() -> None:
+            self._stop = asyncio.Event()
+            try:
+                async with Client(server) as client:
+                    ready.set_result(client)
+                    await self._stop.wait()
+            except BaseException as e:
+                if not ready.done():
+                    ready.set_exception(e)
+                raise
+
+        self._held = asyncio.run_coroutine_threadsafe(hold(), self._loop)
+        try:
+            self.client = ready.result()
+        except BaseException:
+            self._shutdown()
+            raise
+
+    def run(self, coro: Any) -> Any:
+        import asyncio
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
+
+    def call(self, tool: str, arguments: Optional[dict] = None) -> dict:
+        """Call a tool and return its result as the client received it. A tool error raises."""
+        result = self.run(self.client.call_tool(tool, arguments or {}))
+        if result.structured_content is not None:
+            return result.structured_content
+        return json.loads(result.content[0].text) if result.content else {}
+
+    def list_widgets(self) -> dict:
+        return self.call("list_widgets")
+
+    def read_output(self) -> dict:
+        return self.call("read_output")
+
+    def set_widget(self, identifier: str, value: Any) -> dict:
+        return self.call("set_widget", {"identifier": identifier, "value": value})
+
+    def click(self, identifier: str) -> dict:
+        return self.call("click", {"identifier": identifier})
+
+    def close(self) -> None:
+        if self._stop is not None:
+            self._loop.call_soon_threadsafe(self._stop.set)
+            try:
+                self._held.result(timeout=10)
+            except Exception:
+                pass
+        self._shutdown()
+
+    def _shutdown(self) -> None:
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=10)
+
+
+def check_protocol(eng: McpEngine) -> list[dict]:
+    """Check the MCP handshake: the server identifies itself as this streamlit-mcp version,
+    and ``list_tools`` advertises the core tools plus every ``@mcp_tool`` the app defines, a
+    read-only one with ``readOnlyHint`` (#275)."""
+    from . import __version__
+
+    rows = []
+    info = eng.client.initialize_result.serverInfo
+    got = f"{info.name} {info.version}"
+    ok = info.name == "streamlit-mcp" and info.version == __version__
+    rows.append({"check": "initialize", "status": "pass" if ok else "fail",
+                 "detail": got if ok else f"server says {got}, expected streamlit-mcp "
+                                          f"{__version__}"})
+    tools = {t.name: t for t in eng.run(eng.client.list_tools())}
+    expected = list(CORE_TOOLS) + [s.name for s in registered_semantic_tools()]
+    problems = [f"{name} is not advertised" for name in expected if name not in tools]
+    for spec in registered_semantic_tools():
+        ann = getattr(tools.get(spec.name), "annotations", None)
+        if spec.read_only and spec.name in tools and not getattr(ann, "readOnlyHint", None):
+            problems.append(f"{spec.name} is read-only but not marked readOnlyHint")
+    rows.append({"check": "list_tools", "status": "fail" if problems else "pass",
+                 "detail": "; ".join(problems) if problems else f"{len(tools)} tools"})
+    return rows
+
+
 def cmd_check(args: argparse.Namespace) -> int:
+    opened: list[McpEngine] = []
+    protocol: list[dict] = []
+    quieted = logging.getLogger("fastmcp")
+    saved_level = quieted.level
     try:
         user, context = parse_user(args.user), parse_context(args.context)
+        if args.mcp:
+            from .server import _load_app_semantic_tools, build_server
 
-        def fresh() -> Engine:
-            rt = AppTestRuntime(args.app, user=user, context=context)
-            rt.run()
-            return Engine(rt, app_path=args.app)  # no guardrails: the check has to write
+            # A refused write is a result here, not a server fault: keep FastMCP from printing
+            # a traceback for each one.
+            quieted.setLevel(logging.CRITICAL)
+            _load_app_semantic_tools(args.app, user, context)
+            try:
+                server = build_server(args.app, user=user, context=context)
+            except Exception as e:
+                raise RuntimeError(f"couldn't build the MCP server, so serve would fail the same "
+                                   f"way: {e}") from e
+
+            def fresh() -> Any:
+                eng = McpEngine(server)  # a new connection is a new session
+                opened.append(eng)
+                return eng
+        else:
+            def fresh() -> Any:
+                rt = AppTestRuntime(args.app, user=user, context=context)
+                rt.run()
+                return Engine(rt, app_path=args.app)  # no guardrails: the check has to write
 
         eng = fresh()
+        if args.mcp:
+            protocol = check_protocol(eng)
         exception = eng.read_output().get("exception")
         results = check_app(eng, fresh if args.click else None)
     except Exception as e:
         print(str(e), file=sys.stderr)
         return 1
+    finally:
+        for e in opened:
+            e.close()
+        quieted.setLevel(saved_level)
     failed = [r for r in results if r["status"] == "fail"]
     checked = [r for r in results if r["status"] != "skip"]
+    protocol_failed = any(r["status"] == "fail" for r in protocol)
+    via = " over MCP" if args.mcp else ""
     if args.json:
-        print(json.dumps({"results": results, "checked": len(checked), "failed": len(failed),
-                          "exception": exception}, indent=2, default=str))
+        out = {"results": results, "checked": len(checked), "failed": len(failed),
+               "exception": exception}
+        if args.mcp:
+            out["protocol"] = protocol
+        print(json.dumps(out, indent=2, default=str))
     else:
+        for r in protocol:
+            line = f"  {'protocol':<13} {r['check']:<14} {r['status'].upper()}"
+            if r["detail"]:
+                line += f"  {r['detail']}"
+            print(line)
         for r in results:
             if r["status"] == "skip" and not args.all:
                 continue
@@ -592,14 +735,16 @@ def cmd_check(args: argparse.Namespace) -> int:
         if exception:
             print(f"  exception: {exception}")
         if failed:
-            print(f"{len(failed)} of {len(checked)} checked widgets failed." if args.click else
-                  f"{len(failed)} of {len(checked)} settable widgets can't be written back "
-                  "with the value they report.")
+            print(f"{len(failed)} of {len(checked)} checked widgets failed{via}." if args.click
+                  else f"{len(failed)} of {len(checked)} settable widgets can't be written back "
+                  f"with the value they report{via}.")
         elif args.click:
-            print(f"All {len(checked)} checked widgets pass, buttons included.")
+            print(f"All {len(checked)} checked widgets pass{via}, buttons included.")
         else:
-            print(f"All {len(checked)} settable widgets accept the value they report.")
-    return 1 if failed or exception else 0
+            print(f"All {len(checked)} settable widgets accept the value they report{via}.")
+        if protocol_failed:
+            print("The MCP handshake check failed.")
+    return 1 if failed or exception or protocol_failed else 0
 
 
 # --------------------------------------------------------------------- parser
@@ -719,6 +864,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="also click each button and form submit, each in a fresh session, "
                               "and fail if that makes the app raise. Clicks run the app's "
                               "handlers, side effects included")
+    p_check.add_argument("--mcp", action="store_true",
+                         help="run the check over the MCP protocol, through an in-memory client "
+                              "connected to the server serve builds, and check the handshake")
     _add_user_flag(p_check)
     p_check.set_defaults(func=cmd_check)
 
