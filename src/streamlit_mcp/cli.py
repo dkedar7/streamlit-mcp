@@ -412,18 +412,48 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_call(args: argparse.Namespace) -> int:
+    if not getattr(args, "mcp", False):
+        return _run_call(args, None)
+    # --mcp (#277): the same sequence through FastMCP's in-memory client and the server serve
+    # builds, guardrails included, so the output is what an agent receives over MCP.
+    quieted = logging.getLogger("fastmcp")
+    saved_level = quieted.level
+    quieted.setLevel(logging.CRITICAL)  # a refused call is reported below, not as a traceback
+    eng = None
+    try:
+        try:
+            server = _mcp_server(args.app, parse_user(getattr(args, "user", None)),
+                                 parse_context(getattr(args, "context", None)),
+                                 guard=build_guardrails(args))
+            eng = McpEngine(server)
+        except Exception as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        return _run_call(args, eng)
+    finally:
+        if eng is not None:
+            eng.close()
+        quieted.setLevel(saved_level)
+
+
+def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
+    """``call``'s sequence, on the Engine or, when ``mcp`` is given, over MCP."""
     if args.tool:  # invoke a @mcp_tool semantic tool — the CLI counterpart of the MCP call
         try:
-            _engine(args)  # runs the app, registering its @mcp_tool definitions
+            if mcp is None:
+                _engine(args)  # runs the app, registering its @mcp_tool definitions
             spec = next((s for s in registered_semantic_tools() if s.name == args.tool), None)
             if spec is None:
                 names = [s.name for s in registered_semantic_tools()]
                 raise ValueError(f"no semantic tool named {args.tool!r}"
                                  + (f"; available: {names}" if names else ""))
-            guard_semantic_tool(build_guardrails(args), args.tool,  # read-only / allow-list gate
-                                read_only=spec.read_only)
             kwargs = dict(_split_assignment(a) for a in (args.arg or []))
-            result = spec.func(**kwargs)
+            if mcp is not None:  # the server applies the guardrails and the tool's schema
+                result = mcp.call_tool(args.tool, kwargs)
+            else:
+                guard_semantic_tool(build_guardrails(args), args.tool,  # read-only / allow-list
+                                    read_only=spec.read_only)
+                result = spec.func(**kwargs)
         except Exception as e:
             print(str(e), file=sys.stderr)
             return 1
@@ -433,7 +463,7 @@ def cmd_call(args: argparse.Namespace) -> int:
             print(result if isinstance(result, str) else json.dumps(result, default=str))
         return 0
     try:
-        eng = _engine(args)
+        eng = _engine(args) if mcp is None else mcp
         for item in args.set or []:
             if "=" not in item:
                 raise ValueError(f"--set expects 'identifier=value', got {item!r}")
@@ -628,6 +658,28 @@ class McpEngine:
     def click(self, identifier: str) -> dict:
         return self.call("click", {"identifier": identifier})
 
+    def get_state(self) -> dict:
+        return self.call("get_state")
+
+    def call_tool(self, name: str, arguments: Optional[dict] = None) -> Any:
+        """Call an ``@mcp_tool`` and return its result as the agent receives it (#277): FastMCP's
+        structured result, unwrapped from the ``{"result": ...}`` envelope it puts around a
+        non-object return, or else the text content (parsed when it's JSON)."""
+        tool = next((t for t in self.run(self.client.list_tools()) if t.name == name), None)
+        result = self.run(self.client.call_tool(name, arguments or {}))
+        sc = result.structured_content
+        if sc is not None:
+            wrapped = bool((getattr(tool, "outputSchema", None) or {}).get("x-fastmcp-wrap-result"))
+            return sc.get("result") if wrapped else sc
+        texts = [c.text for c in result.content if getattr(c, "text", None) is not None]
+        if not texts:
+            return None
+        text = "".join(texts)
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
+
     def close(self) -> None:
         if self._stop is not None:
             self._loop.call_soon_threadsafe(self._stop.set)
@@ -640,6 +692,19 @@ class McpEngine:
     def _shutdown(self) -> None:
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=10)
+
+
+def _mcp_server(app: str, user: Optional[dict], context: Optional[dict],
+                guard: Optional[Guardrails] = None) -> Any:
+    """The server ``serve`` would build for this app, for ``check --mcp`` and ``call --mcp``."""
+    from .server import _load_app_semantic_tools, build_server
+
+    _load_app_semantic_tools(app, user, context)
+    try:
+        return build_server(app, guard=guard, user=user, context=context)
+    except Exception as e:
+        raise RuntimeError(f"couldn't build the MCP server, so serve would fail the same "
+                           f"way: {e}") from e
 
 
 def check_protocol(eng: McpEngine) -> list[dict]:
@@ -675,17 +740,10 @@ def cmd_check(args: argparse.Namespace) -> int:
     try:
         user, context = parse_user(args.user), parse_context(args.context)
         if args.mcp:
-            from .server import _load_app_semantic_tools, build_server
-
             # A refused write is a result here, not a server fault: keep FastMCP from printing
             # a traceback for each one.
             quieted.setLevel(logging.CRITICAL)
-            _load_app_semantic_tools(args.app, user, context)
-            try:
-                server = build_server(args.app, user=user, context=context)
-            except Exception as e:
-                raise RuntimeError(f"couldn't build the MCP server, so serve would fail the same "
-                                   f"way: {e}") from e
+            server = _mcp_server(args.app, user, context)
 
             def fresh() -> Any:
                 eng = McpEngine(server)  # a new connection is a new session
@@ -850,6 +908,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--json", action="store_true")
     p_call.add_argument("--strict", action="store_true",
                         help="exit non-zero if the served app raised an uncaught exception")
+    p_call.add_argument("--mcp", action="store_true",
+                        help="run the sequence over the MCP protocol, through an in-memory client "
+                             "connected to the server serve builds, and print what the agent "
+                             "receives")
     _add_guard_flags(p_call, bearer=False)
     _add_user_flag(p_call)
     p_call.set_defaults(func=cmd_call)
