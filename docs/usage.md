@@ -236,9 +236,17 @@ streamlit-mcp call app.py --redact access_token --state # that key is dropped fr
 streamlit-mcp inspect app.py --user is_logged_in=true --user email=alice@example.com
 streamlit-mcp inspect app.py --context locale=fr-FR --context timezone=Europe/Paris
 streamlit-mcp check app.py                   # can each widget take back the value it reports?
+streamlit-mcp call app.py --tool summary --json --mcp  # the result exactly as an agent gets it
 streamlit-mcp config app.py                  # MCP client config, app path made absolute
 streamlit-mcp --version
 ```
+
+`call` normally drives the engine directly. `--mcp` runs the same sequence (`--set`, `--click`,
+`--tool`, `--read`, `--state`) over the MCP protocol instead, through FastMCP's in-memory client
+connected to the server `serve` builds with the same guardrail, `--user` and `--context` flags.
+What it prints is what an agent receives: an `@mcp_tool` result as FastMCP serializes it (a set
+becomes a list, a datetime an ISO 8601 string), tool arguments validated against the tool's
+schema, and refusals worded as the server words them. No subprocess, no port.
 
 ### Check an app before you hand it to an agent
 

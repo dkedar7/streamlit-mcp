@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.0 (2026-12-19)
+
+- **New:** `call --mcp` runs the call sequence (`--set`, `--click`, `--tool`/`--arg`, `--read`,
+  `--state`) over the MCP protocol (#277), through the same in-memory FastMCP client as
+  `check --mcp`, against the server `serve` builds with the same `--read-only`, `--allow`,
+  `--redact`, `--user` and `--context`. It is the CLI's only way to call an `@mcp_tool` the way
+  an agent does: the result is printed as FastMCP serializes it (a set as a list, a datetime in
+  ISO 8601; scalars unwrapped from FastMCP's `{"result": ...}` envelope), and `--arg` values are
+  validated against the tool's schema. `--strict` and the exit codes are unchanged. Without
+  `--mcp`, `call` is unchanged.
+
 ## 0.24.0 (2026-12-18)
 
 - **New:** `check --mcp` runs the check over the MCP protocol (#275). An in-memory FastMCP
