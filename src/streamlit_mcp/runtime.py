@@ -430,7 +430,7 @@ class AppTestRuntime:
 
     # ------------------------------------------------------------- introspect
     def _walk(self):
-        """Yield every element under the sidebar then main blocks, in document/render order.
+        """Yield sidebar and main elements in render order, then the open dialog if any.
         AppTest's typed accessors (at.text_input, at.markdown, ...) each return one list per kind,
         so concatenating them kind-by-kind reorders the app — every heading hoisted above all body
         text, a form's fields regrouped by type — bearing no relation to how it renders (#39).
@@ -442,6 +442,11 @@ class AppTestRuntime:
             if root is None:
                 continue
             yield from root
+        # Dialogs are modal overlays in AppTest's event block, outside main and sidebar.
+        # Walk only the dialog subtree; toasts are collected separately after the outputs.
+        for event in self.at.get("event"):
+            for dialog in event.get("dialog"):
+                yield from dialog
 
     def _iter_widgets(self):
         """(kind, index, el) for every supported widget in document order. The single source of
