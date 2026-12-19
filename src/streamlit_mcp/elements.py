@@ -12,7 +12,7 @@ import datetime
 import re
 from typing import Any
 
-from .runtime import (BUTTON_GROUP_KINDS, COLOR_PATTERN, _TEMPORAL_FORMATS, RuntimeSnapshot,
+from .runtime import (BUTTON_GROUP_KINDS, COLOR_PATTERN, _SLIDER_TEMPORAL_TYPES, _TEMPORAL_FORMATS, RuntimeSnapshot,
                       WidgetSnapshot, advertised_identifier)
 
 # Widgets that take a value via set_widget vs. the action-only button.
@@ -83,6 +83,10 @@ def _constraints(w: WidgetSnapshot) -> dict:
         val = getattr(w, name)
         if val is not None and not by_index:
             c[name] = serialize_value(val)
+    if w.kind == "slider" and w.data_type in _SLIDER_TEMPORAL_TYPES:
+        c["temporal"] = w.data_type.lower()
+        if "step" in c:
+            c["step_microseconds"] = c.pop("step")
     if w.data_type == "INT" and not by_index:
         c["integer"] = True  # the proto's declared type, not the current value's (see #161)
     if w.kind == "data_editor":
@@ -239,6 +243,11 @@ def tool_schema_for(model: dict) -> dict:
     c = model.get("constraints", {})
     if kind in ("text_input", "text_area"):
         value = {"type": "string"}
+    elif kind == "slider" and "temporal" in c:
+        temporal = c["temporal"]
+        value = {"type": "string", "description": f"ISO {temporal} in the slider's local time"}
+        if temporal == "date":
+            value["format"] = "date"
     elif kind in ("number_input", "slider"):
         # An integer widget truncates a fractional value, and set_widget rejects one (#51/#79) —
         # so it must advertise "integer", or a schema-following agent constructs 30.5 by
