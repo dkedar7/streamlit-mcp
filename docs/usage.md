@@ -289,6 +289,30 @@ click on its own connection, and with `--user`/`--context`.
 streamlit-mcp check app.py --mcp     # the same check, through a real MCP client
 ```
 
+The round trip only ever sends valid values, so it can't see a widget that quietly accepts an
+impossible one. `--adversarial` also sends each widget values outside what it advertises and
+fails it if one is accepted: a value below `min` or above `max`, off the step grid, a fraction
+for an integer, the wrong type, an option that isn't listed, a duplicate member, an inverted
+range, a non-boolean for a checkbox, a date outside its bounds, a time off its step. The values
+come from the widget's advertised `schema` and `constraints` only, so what it flags is a gap
+between what the agent is told and what a write enforces. An inverted range the widget puts back
+in order isn't a failure. A widget that advertises nothing to violate (a plain `text_input`) is
+skipped; `--all` lists it. Each widget starts in a fresh session, and so does the value after an
+accepted one. It's opt-in: an accepted value fires the widget's `on_change`, side effects
+included. `--json` adds an `adversarial` list of `{identifier, kind, status, detail, probes}`,
+and it combines with `--mcp`.
+
+```text
+$ streamlit-mcp check app.py --adversarial
+  slider        vol            PASS
+  multiselect   tags           PASS
+All 2 settable widgets accept the value they report.
+Out-of-domain values (--adversarial):
+  slider        vol            FAIL  accepted 1 (off the step grid), stored 1
+  multiselect   tags           FAIL  accepted ['a', 'a'] (a duplicate member), stored ['a', 'a']
+2 of 2 probed widgets accepted a value outside what they advertise.
+```
+
 ### Apps behind a login
 
 An app gated on `st.user` (`if st.user.is_logged_in:`) shows an agent only its logged-out branch,

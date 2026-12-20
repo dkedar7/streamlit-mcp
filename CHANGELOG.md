@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.26.0 (2026-12-20)
+
+- **New:** `check --adversarial` sends each widget values outside what it advertises (below
+  `min`/above `max`, off the step grid, a fraction for an integer, the wrong type, an unlisted
+  option, a duplicate member, an inverted range, a non-boolean, a date outside its bounds, a time
+  off its step) and fails a widget that accepts one (#279). The values come from the widget's
+  advertised `schema` and `constraints` only, never from the write path under test. Each widget
+  starts in a fresh session. Opt-in, because an accepted value fires `on_change`; `--json` adds an
+  `adversarial` list; works with `--mcp`. On Streamlit 1.68 it flags the open #89, #90, #101,
+  #113, #119 and #122. Widgets that advertise nothing to violate, such as a `text_input`, whose
+  `max_chars` isn't advertised (#97), are skipped.
+
 ## 0.25.0 (2026-12-19)
 
 - **New:** `call --mcp` runs the call sequence (`--set`, `--click`, `--tool`/`--arg`, `--read`,
