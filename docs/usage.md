@@ -58,9 +58,11 @@ the chart is never silently missing: `plotly pie chart (pie data not captured)`.
 Supported widgets: `text_input`, `number_input`, `text_area`, `slider`, `select_slider`,
 `selectbox`, `multiselect`, `checkbox`, `toggle`, `radio`, `button`, `date_input`,
 `time_input`, `color_picker`, `pills`, `segmented_control`, `feedback`, `data_editor`. Input widgets
-streamlit-mcp can't drive (`file_uploader`, `camera_input`, `audio_input`, `chat_input`, …) are reported explicitly on every surface (text `--layout`, `--json`, and MCP `get_layout`), never silently
-dropped — wherever they're placed, including `st.sidebar.file_uploader(...)` and inside columns,
-tabs and containers.
+streamlit-mcp can't drive (`file_uploader`, `camera_input`, `audio_input`, `chat_input`, …) appear in
+the `unsupported` section from `streamlit-mcp inspect app.py --layout`, or in the `unsupported`
+field from `streamlit-mcp inspect app.py --layout --json` and MCP `get_layout`.
+Plain `inspect`, `inspect --json`, MCP `list_widgets`, and MCP `read_output` do not list these
+widgets. The layout views find them in the sidebar as well as inside columns, tabs and containers.
 
 An `st.data_editor` is driven with edits in Streamlit's own protocol:
 
