@@ -178,7 +178,13 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
         # a write, a rerun and a read, and a second call on the same session must not run in
         # between (#178).
         with sessions.use(_derive_session_id(ctx)) as rt:
-            return getattr(Engine(rt, guard=guard, app_path=app_path), op)(*args)
+            engine = Engine(rt, guard=guard, app_path=app_path)
+            is_widget_write = op in ("set_widget", "click")
+            was_healthy = is_widget_write and rt.app_exception() is None
+            result = getattr(engine, op)(*args)
+            if is_widget_write:
+                result["introduced_exception"] = was_healthy and result["exception"] is not None
+            return result
 
     if Context is not None:
         @mcp.tool

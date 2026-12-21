@@ -105,6 +105,11 @@ transport for local clients.
 | `read_output()` | the rendered element tree, agent-readable |
 | `get_state()` | the app's `session_state` |
 
+MCP `set_widget` and `click` include an `introduced_exception` boolean. It is true
+only when the app had no reported exception before the action and reports one
+after it. The response still includes the rendered output and exception, so the
+client can inspect the app after the failure.
+
 Supported widgets: text_input, number_input, text_area, slider, select_slider, selectbox,
 multiselect, checkbox, toggle, radio, button, date_input, time_input, color_picker, pills,
 segmented_control, feedback, data_editor — including

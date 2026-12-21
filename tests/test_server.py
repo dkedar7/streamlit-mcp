@@ -52,6 +52,51 @@ def test_semantic_tool_blocked_read_only_over_mcp():
         _cr()
 
 
+def test_widget_write_reports_only_a_new_app_exception(tmp_path):
+    import asyncio
+
+    from fastmcp import Client
+
+    app = tmp_path / "crash_on_write.py"
+    app.write_text(
+        'import streamlit as st\n'
+        'crash = st.button("Crash", key="crash")\n'
+        'value = st.number_input("Number", value=1, key="number")\n'
+        'if crash or value == 0:\n'
+        '    raise ValueError("synthetic app failure")\n',
+        encoding="utf-8",
+    )
+
+    async def run():
+        async with Client(build_server(str(app))) as client:
+            async def call(tool, args):
+                result = await client.call_tool(tool, args)
+                assert not result.is_error
+                return result.structured_content
+
+            broken = await call("set_widget", {"identifier": "number", "value": 0})
+            assert broken["exception"] == "synthetic app failure"
+            assert broken["introduced_exception"] is True
+
+            read = await call("read_output", {})
+            assert read["exception"] == broken["exception"]
+            assert "introduced_exception" not in read
+
+            still_broken = await call("click", {"identifier": "crash"})
+            assert still_broken["exception"] == broken["exception"]
+            assert still_broken["introduced_exception"] is False
+
+            recovered = await call("set_widget", {"identifier": "number", "value": 1})
+            assert recovered["exception"] is None
+            assert recovered["introduced_exception"] is False
+
+            clicked = await call("click", {"identifier": "crash"})
+            assert clicked["exception"] == broken["exception"]
+            assert clicked["introduced_exception"] is True
+
+    asyncio.run(run())
+
+
 def _engine():
     rt = AppTestRuntime(APP)
     rt.run()
