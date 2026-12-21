@@ -8,6 +8,7 @@ holds by construction. Guardrail flags apply identically to the CLI and the serv
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import os
@@ -454,6 +455,8 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
                 guard_semantic_tool(build_guardrails(args), args.tool,  # read-only / allow-list
                                     read_only=spec.read_only)
                 result = spec.func(**kwargs)
+                if asyncio.iscoroutine(result):
+                    result = asyncio.run(result)
         except Exception as e:
             print(str(e), file=sys.stderr)
             return 1
