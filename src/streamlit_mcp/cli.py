@@ -651,7 +651,12 @@ def adversarial_values(w: dict) -> list[tuple[Any, str]]:
             out.append((hi + by, "above the maximum"))
         if c.get("integer"):
             out.append(((lo if _finite(lo) else 0) + 0.5, "not an integer"))
-        if _finite(lo) and _num(step) and step > 0 and (not c.get("integer") or step >= 2):
+        # Only a slider's grid is out of reach for a human, who can only drag between its stops.
+        # A number_input commits whatever is typed into it (Streamlit's frontend sends the parsed
+        # text, not snapped to step; step only drives the +/- buttons), so 0.25 in a step=0.5 box
+        # is a value a human can enter, and probing it was a false failure (#281).
+        if (kind == "slider" and _finite(lo) and _num(step) and step > 0
+                and (not c.get("integer") or step >= 2)):
             off = lo + (1 if c.get("integer") else step / 2)
             if not _finite(hi) or off < hi:
                 out.append((off, "off the step grid"))
