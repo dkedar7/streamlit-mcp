@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.1 (2026-12-21)
+
+- **Fix:** `check --adversarial` no longer fails a stepped `number_input` for accepting an
+  off-step value (#281). Streamlit's number box commits whatever is typed into it; `step` only
+  drives the +/- buttons, so `0.25` in a `step=0.5` box is a value a human can enter, and the
+  write path is right to accept it. Only a slider, which a human can only drag between its stops,
+  is still probed off its grid (#90). A `number_input`'s bounds and integer type are still probed.
+
 ## 0.26.0 (2026-12-20)
 
 - **New:** `check --adversarial` sends each widget values outside what it advertises (below

@@ -291,12 +291,13 @@ streamlit-mcp check app.py --mcp     # the same check, through a real MCP client
 
 The round trip only ever sends valid values, so it can't see a widget that quietly accepts an
 impossible one. `--adversarial` also sends each widget values outside what it advertises and
-fails it if one is accepted: a value below `min` or above `max`, off the step grid, a fraction
+fails it if one is accepted: a value below `min` or above `max`, off a slider's step grid, a fraction
 for an integer, the wrong type, an option that isn't listed, a duplicate member, an inverted
 range, a non-boolean for a checkbox, a date outside its bounds, a time off its step. The values
 come from the widget's advertised `schema` and `constraints` only, so what it flags is a gap
 between what the agent is told and what a write enforces. An inverted range the widget puts back
-in order isn't a failure. A widget that advertises nothing to violate (a plain `text_input`) is
+in order isn't a failure, and a `number_input` isn't probed off its step: a human can type any
+value into it, since `step` only drives its +/- buttons. A widget that advertises nothing to violate (a plain `text_input`) is
 skipped; `--all` lists it. Each widget starts in a fresh session, and so does the value after an
 accepted one. It's opt-in: an accepted value fires the widget's `on_change`, side effects
 included. `--json` adds an `adversarial` list of `{identifier, kind, status, detail, probes}`,

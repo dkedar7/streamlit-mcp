@@ -30,6 +30,15 @@ def test_float_slider_off_grid_is_half_a_step():
     assert got["off the step grid"] == 0.125 and "not an integer" not in got
 
 
+def test_a_stepped_number_input_is_not_probed_off_its_grid():
+    # A human can type any value into a number_input; step only drives the +/- buttons (#281).
+    got = _values(_w("number_input", 5.0, {"min": 0.0, "max": 10.0, "step": 0.5}))
+    assert got == {"below the minimum": -0.5, "above the maximum": 10.5, "not a number": "x"}
+    got = _values(_w("number_input", 10, {"min": 0, "max": 100, "step": 5, "integer": True}))
+    assert got == {"below the minimum": -5, "above the maximum": 105, "not an integer": 0.5,
+                   "not a number": "x"}
+
+
 def test_unbounded_number_input_only_gets_the_wrong_type():
     big = 1.7976931348623157e308
     assert _values(_w("number_input", 1.5, {"min": -big, "max": big, "step": 0.01})) == {
@@ -210,6 +219,17 @@ def test_over_mcp_gives_the_same_verdicts(tmp_path, capsys):
     over_mcp = {r["identifier"]: r["status"]
                 for r in json.loads(capsys.readouterr().out)["adversarial"]}
     assert over_mcp == engine
+
+
+def test_stepped_number_inputs_pass(tmp_path, capsys):
+    # The app from #281: typed off-step values are legitimate, so nothing here should fail.
+    src = ('import streamlit as st\n'
+           'st.number_input("F", 0.0, 10.0, 5.0, step=0.5)\n'
+           'st.number_input("I", 0, 100, 10, step=5)\n')
+    assert main(["check", _app(tmp_path, src), "--adversarial", "--json"]) == 0
+    rows = {r["identifier"]: r for r in json.loads(capsys.readouterr().out)["adversarial"]}
+    assert {i: r["status"] for i, r in rows.items()} == {"F": "pass", "I": "pass"}
+    assert "off the step grid" not in {p["why"] for r in rows.values() for p in r["probes"]}
 
 
 def test_default_check_is_unchanged(tmp_path, capsys):
