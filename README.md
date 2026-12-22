@@ -126,9 +126,10 @@ outside a `SelectboxColumn`'s options or a
 grid's own state; what the app does with the edited frame, read from what the app renders.
 
 Input widgets streamlit-mcp can't drive (file_uploader, camera_input, audio_input, chat_input,
-…) are reported explicitly on every surface (text `--layout`,
-`--json`, MCP `get_layout`), never silently dropped — wherever they're placed, including
-`st.sidebar.file_uploader(...)` and inside columns, tabs and containers.
+…) appear in the `unsupported` section from `streamlit-mcp inspect app.py --layout`, or in the
+`unsupported` field from `streamlit-mcp inspect app.py --layout --json` and MCP `get_layout`.
+Plain `inspect`, `inspect --json`, MCP `list_widgets`, and MCP `read_output` do not list these
+widgets. The layout views find them in the sidebar as well as inside columns, tabs and containers.
 
 ## Custom semantic tools
 
