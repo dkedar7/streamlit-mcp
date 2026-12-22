@@ -212,7 +212,8 @@ the function receives on both surfaces; annotate the parameter if the type matte
 A semantic tool counts as a write, so `--read-only` blocks it. Declare one that only reads with
 `@mcp_tool(read_only=True)`: it stays callable on a `--read-only` server, MCP clients see its
 `readOnlyHint`, and `inspect` marks it `[read-only]`. `--allow` still gates it by name. The flag is
-your word that the function changes nothing; streamlit-mcp doesn't check it.
+your word that the function changes nothing; streamlit-mcp doesn't check it. Because of that
+promise, `check` calls every read-only tool that takes no required argument.
 
 ```python
 @mcp_tool(read_only=True)
@@ -274,6 +275,14 @@ written. Buttons that only appear after another action aren't reached.
 ```bash
 streamlit-mcp check app.py --click   # set round trip + every button and form submit
 ```
+
+`check` also calls each `@mcp_tool` in the app with no arguments and fails one that raises
+(#287). A `read_only=True` tool is always called, since its author declared it changes nothing; a
+write tool is called only with `--click`, which already opts in to running the app's handlers. A
+tool with a required parameter is skipped, because check would have to invent its value. With
+`--mcp` the call goes through the server, so a result that doesn't match the tool's output schema
+(a `-> int` tool returning a string) fails too; without it, only a raise is caught. `--json` adds a `tools` list of `{name, read_only, status, detail}`, and `--all`
+lists the skipped ones.
 
 `check`, `inspect` and `call` drive the app through the engine directly. `--mcp` runs the same
 check over the MCP protocol instead: FastMCP's in-memory client connects to the server `serve`

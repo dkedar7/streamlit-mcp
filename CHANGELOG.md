@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.27.0 (2026-12-22)
+
+- **New:** `check` calls each `@mcp_tool` with no arguments and fails one that raises (#287). A
+  crashing read-only tool used to pass `check` at exit 0 while `call --tool` crashed on it.
+  Read-only tools are called by default; write tools only with `--click`, since they run the
+  app's code; a tool with a required parameter is skipped. Over `--mcp` a result that breaks the
+  tool's output schema fails too. `--json` adds a `tools` list of `{name, read_only, status,
+  detail}`. **Behavior change:** an app whose read-only tool raises now fails `check`.
+
 ## 0.26.1 (2026-12-21)
 
 - **Fix:** `check --adversarial` no longer fails a stepped `number_input` for accepting an
