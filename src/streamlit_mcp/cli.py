@@ -464,18 +464,16 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
         return 0
     try:
         eng = _engine(args) if mcp is None else mcp
-        for item in args.set or []:
+        for option, item in args.widget_actions or ():
+            if option == "--click":
+                eng.click(item)
+                continue
             if "=" not in item:
                 raise ValueError(f"--set expects 'identifier=value', got {item!r}")
             ident, raw = item.split("=", 1)
             ident = ident.strip()
-            # Resolved against the app as it stands NOW, not as it started: an earlier --set can
-            # reveal a widget (a "show advanced" checkbox, a wizard step), and a target table
-            # snapshotted once up front didn't contain it — so its value fell back to the bare
-            # JSON parse and `comment=true` was stored as 'True' (#172, the #43/#54 class).
+            # An earlier action can reveal the widget, so resolve against the current app.
             eng.set_widget(ident, _resolve_value(_set_targets(eng).get(ident), raw))
-        for ident in args.click or []:
-            eng.click(ident)
         # --read and --state together means both, not "--state wins" (#270): read_output already
         # carries the outputs, session_state and exception, as it does for the agent over MCP.
         both = args.read and args.state
@@ -1080,6 +1078,17 @@ def _add_user_flag(p: argparse.ArgumentParser) -> None:
                         + ", ".join(sorted(CONTEXT_FIELDS)) + " (headers and cookies can't be set)")
 
 
+class _AppendWidgetAction(argparse.Action):
+    """Collect different call flags in the order argparse encounters them."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        actions = getattr(namespace, self.dest, None)
+        if actions is None:
+            actions = []
+            setattr(namespace, self.dest, actions)
+        actions.append((option_string, values))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="streamlit-mcp",
                                      description="Serve a Streamlit app as an MCP server.")
@@ -1132,8 +1141,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_call = sub.add_parser("call", help="drive the app (same engine agents use)")
     p_call.add_argument("app")
-    p_call.add_argument("--set", action="append", help="identifier=value (repeatable)")
-    p_call.add_argument("--click", action="append", help="button identifier (repeatable)")
+    p_call.add_argument("--set", dest="widget_actions", action=_AppendWidgetAction,
+                        metavar="IDENTIFIER=VALUE", help="set a widget (repeatable, in flag order)")
+    p_call.add_argument("--click", dest="widget_actions", action=_AppendWidgetAction,
+                        metavar="IDENTIFIER", help="click a button (repeatable, in flag order)")
     p_call.add_argument("--tool", help="invoke a @mcp_tool semantic tool by name")
     p_call.add_argument("--arg", action="append",
                         help="key=value argument for --tool (repeatable)")

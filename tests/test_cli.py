@@ -46,6 +46,24 @@ def test_call_click_and_state(capsys):
     assert "'agent'" in out  # name applied
 
 
+@pytest.mark.parametrize("mode", [[], ["--mcp"]], ids=["direct", "mcp"])
+@pytest.mark.parametrize("actions, expected", [
+    (["--click", "Clear", "--set", "Name=after"], "after"),
+    (["--set", "Name=before", "--click", "Clear"], ""),
+    (["--set", "Name=before", "--click", "Clear", "--set", "Name=after"], "after"),
+])
+def test_call_preserves_widget_action_order(tmp_path, capsys, mode, actions, expected):
+    app = tmp_path / "ordered_app.py"
+    app.write_text(
+        'import streamlit as st\n'
+        'if st.button("Clear"):\n'
+        '    st.session_state["name"] = ""\n'
+        'st.text_input("Name", key="name")\n'
+    )
+    assert _run(["call", str(app), *mode, *actions, "--state", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["name"] == expected
+
+
 def test_call_typed_values(capsys):
     # JSON-typed values: bool for checkbox, int for number, list for multiselect
     assert _run(["call", APP, "--set", "Agree=true", "--set", "Age=41",
