@@ -19,7 +19,7 @@ st.text_input("Locked", "x", disabled=True)
 st.button("Go")
 """
 
-# #83: a datetime slider reports a value that set_widget can't take back.
+# #83: datetime sliders round trip their reported ISO values.
 DT_SLIDER = """
 import streamlit as st
 from datetime import datetime
@@ -59,23 +59,22 @@ def test_all_lists_skipped_buttons_and_disabled_widgets(tmp_path, capsys):
     assert "Locked" in out and "disabled" in out
 
 
-def test_a_widget_that_rejects_its_own_value_fails_the_check(tmp_path, capsys):
-    assert main(["check", _app(tmp_path, DT_SLIDER)]) == 1
+def test_a_datetime_slider_round_trips_in_check(tmp_path, capsys):
+    assert main(["check", _app(tmp_path, DT_SLIDER)]) == 0
     out = capsys.readouterr().out
     line = next(ln for ln in out.splitlines() if "DTSlider" in ln)
-    assert "FAIL" in line and "rejected the value it reports" in line
-    assert "PASS" in next(ln for ln in out.splitlines() if "Name" in ln)
-    assert "1 of 2 settable widgets" in out
+    assert "PASS" in line
+    assert "All 2 settable widgets accept the value they report." in out
 
 
 def test_json_report(tmp_path, capsys):
-    assert main(["check", _app(tmp_path, DT_SLIDER), "--json"]) == 1
+    assert main(["check", _app(tmp_path, DT_SLIDER), "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     by_id = {r["identifier"]: r for r in report["results"]}
     assert by_id["Name"] == {"identifier": "Name", "kind": "text_input", "status": "pass",
                              "detail": None}
-    assert by_id["DTSlider"]["status"] == "fail" and by_id["DTSlider"]["kind"] == "slider"
-    assert report["checked"] == 2 and report["failed"] == 1 and report["exception"] is None
+    assert by_id["DTSlider"]["status"] == "pass" and by_id["DTSlider"]["kind"] == "slider"
+    assert report["checked"] == 2 and report["failed"] == 0 and report["exception"] is None
 
 
 def test_a_write_that_makes_the_app_raise_fails(tmp_path, capsys):

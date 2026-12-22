@@ -173,6 +173,7 @@ _EMPTY_EDITS = {"edited_rows": {}, "added_rows": [], "deleted_rows": []}
 _TEMPORAL_CELLS = {"datetime": "YYYY-MM-DDTHH:MM:SS", "date": "YYYY-MM-DD", "time": "HH:MM:SS",
                    "datetime with a UTC offset": "YYYY-MM-DDTHH:MM:SS+HH:MM"}
 _TEMPORAL_FORMATS = {"datetime": "date-time", "date": "date", "time": "time"}
+_SLIDER_TEMPORAL_TYPES = {"DATE": datetime.date, "TIME": datetime.time, "DATETIME": datetime.datetime}
 # The only shape each picker sends (#256, #258): pd.Timestamp alone also reads "09:30:00" as
 # today at 09:30 and "2026-03-01T09:30" as a date, which a date-only picker can't produce, and a
 # datetime picker always sends both a date and a time. A UTC offset must match the column: the
@@ -755,6 +756,20 @@ class AppTestRuntime:
             return int(val)
         return val
 
+    @classmethod
+    def _value_bound(cls, kind: str, el, name: str) -> Any:
+        value = cls._numeric_bound(el, name)
+        temporal = cls._data_type(el) if kind == "slider" else None
+        if value is None or temporal not in _SLIDER_TEMPORAL_TYPES:
+            return value
+        # Streamlit stores wall-clock microseconds since the epoch, not a timezone conversion.
+        bound = datetime.datetime(1970, 1, 1) + datetime.timedelta(microseconds=value)
+        if temporal == "DATE":
+            return bound.date()
+        if temporal == "TIME":
+            return bound.time()
+        return bound
+
     def snapshot(self) -> RuntimeSnapshot:
         self._ensure()
         output_kinds = set(OUTPUT_KINDS)
@@ -771,8 +786,8 @@ class AppTestRuntime:
                 options=list(getattr(el, "options", []) or []) or None,
                 # A feedback widget carries no min/max of its own; its bounds are the option count
                 # implied by its style, so they're derived and advertised like any other range.
-                min=0 if kind == "feedback" else self._numeric_bound(el, "min"),
-                max=self._feedback_max(el) if kind == "feedback" else self._numeric_bound(el, "max"),
+                min=0 if kind == "feedback" else self._value_bound(kind, el, "min"),
+                max=self._feedback_max(el) if kind == "feedback" else self._value_bound(kind, el, "max"),
                 step=self._numeric_bound(el, "step"),
                 data_type=self._data_type(el),
                 # A browser shows a disabled widget greyed out; AppTest rejects a write to one. The
@@ -1656,18 +1671,22 @@ class AppTestRuntime:
         before it is written. AppTest silently resets an out-of-range value to the default
         (run() does not raise), so the rollback net never fires — it must be caught up front.
 
-        The bounds are read through _numeric_bound, the same accessor the advertised schema uses,
+        The bounds are read through _value_bound, the same accessor the advertised schema uses,
         and shown with _display. Reading el.min directly made the message say "maximum is 120.0"
         under a schema advertising the integer 120 (#182), and repr() showed a date bound as
         datetime.date(2026, 1, 31) rather than the ISO string a caller sends (#145)."""
         if kind not in ("number_input", "slider", "date_input"):
             return
-        lo, hi = cls._numeric_bound(el, "min"), cls._numeric_bound(el, "max")
+        lo, hi = cls._value_bound(kind, el, "min"), cls._value_bound(kind, el, "max")
         if lo is None and hi is None:
             return
         for v in (value if isinstance(value, (list, tuple)) else (value,)):
+            # Temporal sliders use the app's timezone but compare the wall-clock value.
+            comparable = (v.replace(tzinfo=None) if kind == "slider"
+                          and isinstance(v, (datetime.datetime, datetime.time)) else v)
             try:
-                below, above = (lo is not None and v < lo), (hi is not None and v > hi)
+                below = lo is not None and comparable < lo
+                above = hi is not None and comparable > hi
             except TypeError:
                 return  # value not comparable to the bounds — leave it to _coerce/AppTest
             if below:
@@ -1804,6 +1823,18 @@ class AppTestRuntime:
             ) from None
 
     @staticmethod
+    def _to_slider_temporal(data_type: str, value: Any) -> Any:
+        expected = _SLIDER_TEMPORAL_TYPES[data_type]
+        if type(value) is expected:
+            return value
+        if isinstance(value, str):
+            try:
+                return expected.fromisoformat(value)
+            except ValueError:
+                pass
+        raise RuntimeError_(f"{value!r} is not a valid ISO {data_type.lower()} for slider")
+
+    @staticmethod
     def _to_number(kind: str, value: Any) -> Any:
         if not isinstance(value, str):
             return value  # a non-number is left for _validate_number to reject with a useful message
@@ -1843,6 +1874,10 @@ class AppTestRuntime:
             return cls._to_date(value)
         if kind == "time_input":
             return cls._to_time(value)
+        if kind == "slider" and (data_type := cls._data_type(el)) in _SLIDER_TEMPORAL_TYPES:
+            if isinstance(value, (list, tuple)):
+                return [cls._to_slider_temporal(data_type, v) for v in value]
+            return cls._to_slider_temporal(data_type, value)
         if kind in BUTTON_GROUP_KINDS:
             # A multi-select holds a list; a bare option means "select just this one" — the same
             # convention multiselect uses below. Single-select is left alone, so a list sent to one
