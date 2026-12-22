@@ -1,5 +1,7 @@
 # streamlit-mcp
 
+<!-- mcp-name: io.github.dkedar7/streamlit-mcp -->
+
 **Serve any Streamlit app as an MCP server.** Agents introspect your app's widgets,
 set values, click buttons, and read the rendered output and `session_state` — natively,
 over MCP, with **no browser automation**.
