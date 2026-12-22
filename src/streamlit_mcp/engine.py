@@ -47,7 +47,9 @@ class Engine:
 
     # --------------------------------------------------------------- reads
     def list_widgets(self) -> dict:
-        return {"widgets": self._visible_widgets(with_schema=True)}
+        snap = self.rt.snapshot()
+        return self._with_exception(
+            {"widgets": self._visible_widgets(snap, with_schema=True)}, snap.exception)
 
     def get_layout(self) -> dict:
         snap = self.rt.snapshot()
@@ -71,7 +73,14 @@ class Engine:
         }
 
     def get_state(self) -> dict:
-        return self._visible_state(self.rt.snapshot())
+        snap = self.rt.snapshot()
+        return self._with_exception(self._visible_state(snap), snap.exception)
+
+    @staticmethod
+    def _with_exception(payload: dict, exception: Optional[str]) -> dict:
+        if exception is not None and "exception" not in payload:
+            return {**payload, "exception": exception}
+        return payload
 
     # --------------------------------------------------------------- writes
     def set_widget(self, identifier: str, value: Any) -> dict:
