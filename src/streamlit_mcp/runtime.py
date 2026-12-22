@@ -286,7 +286,7 @@ def _json_safe(v):
 _CHART_MARKS = {"circle": "scatter", "point": "scatter"}
 
 # The two container nodes _walk yields before their children. They bracket the tree rather than
-# being content in it, so they never count as the last rendered element (see _exception).
+# being content in it, so they never count as the last rendered element (see app_exception).
 _ROOT_BLOCKS = ("sidebar", "main")
 
 
@@ -818,7 +818,7 @@ class AppTestRuntime:
             widgets=widgets,
             outputs=outputs,
             session_state=self._session_state(),
-            exception=self._exception(),
+            exception=self.app_exception(),
         )
 
     @classmethod
@@ -1115,7 +1115,7 @@ class AppTestRuntime:
         except Exception:
             return {}
 
-    def _exception(self) -> Optional[str]:
+    def app_exception(self) -> Optional[str]:
         """The app's *uncaught* exception, if it crashed — not every exception it displays.
 
         Streamlit renders a deliberate ``st.exception(e)`` and an uncaught crash as the SAME

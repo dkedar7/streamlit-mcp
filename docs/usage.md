@@ -35,6 +35,11 @@ transport for local clients.
 | `read_output()` | the rendered element tree, agent-readable |
 | `get_state()` | the app's `session_state` |
 
+MCP `set_widget` and `click` include an `introduced_exception` boolean. It is true
+only when the app had no reported exception before the action and reports one
+after it. The response still includes the rendered output and exception, so the
+client can inspect the app after the failure.
+
 Widgets and outputs are returned in **document/render order** (the order the app renders them,
 recursing through the sidebar and columns), so the layout an agent reads back matches the app.
 
