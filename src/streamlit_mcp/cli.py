@@ -387,6 +387,10 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(_with_exception(out, exception), indent=2, default=str))
         return _report_exception(exception, args)
+    if not out["widgets"]:
+        # An empty list used to print nothing at all, which looks like a hang (#150).
+        hint = "" if args.layout else " (run with --layout to see outputs and unsupported elements)"
+        print(f"  No supported widgets found{hint}.")
     for w in out["widgets"]:
         flag = " [action]" if w.get("action") else ""
         if w.get("form"):
