@@ -130,6 +130,22 @@ def test_call_invokes_semantic_tool(capsys):
     assert json.loads(capsys.readouterr().out) == {"ok": True}
 
 
+@pytest.mark.parametrize("mode", [[], ["--mcp"]], ids=["direct", "mcp"])
+def test_call_awaits_async_semantic_tool(capsys, mode):
+    app = str(Path(__file__).parent / "apps" / "async_semantic_app.py")
+    assert _run(["call", app, *mode, "--tool", "compute_total",
+                 "--arg", "label=sample", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"label": "sample", "total": 42}
+
+
+def test_call_reports_async_semantic_tool_error(capsys):
+    app = str(Path(__file__).parent / "apps" / "async_semantic_app.py")
+    assert _run(["call", app, "--tool", "compute_total", "--arg", "label=fail"]) == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "cannot compute total" in out.err
+
+
 def test_call_unknown_tool_errors(capsys):
     assert _run(["call", SEMANTIC_APP, "--tool", "nope"]) == 1
     assert "no semantic tool" in capsys.readouterr().err
