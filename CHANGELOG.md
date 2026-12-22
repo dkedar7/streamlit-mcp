@@ -1,5 +1,554 @@
 # Changelog
 
+## 0.27.0 (2026-12-22)
+
+- **New:** `check` calls each `@mcp_tool` with no arguments and fails one that raises (#287). A
+  crashing read-only tool used to pass `check` at exit 0 while `call --tool` crashed on it.
+  Read-only tools are called by default; write tools only with `--click`, since they run the
+  app's code; a tool with a required parameter is skipped. Over `--mcp` a result that breaks the
+  tool's output schema fails too. `--json` adds a `tools` list of `{name, read_only, status,
+  detail}`. **Behavior change:** an app whose read-only tool raises now fails `check`.
+
+## 0.26.1 (2026-12-21)
+
+- **Fix:** `check --adversarial` no longer fails a stepped `number_input` for accepting an
+  off-step value (#281). Streamlit's number box commits whatever is typed into it; `step` only
+  drives the +/- buttons, so `0.25` in a `step=0.5` box is a value a human can enter, and the
+  write path is right to accept it. Only a slider, which a human can only drag between its stops,
+  is still probed off its grid (#90). A `number_input`'s bounds and integer type are still probed.
+
+## 0.26.0 (2026-12-20)
+
+- **New:** `check --adversarial` sends each widget values outside what it advertises (below
+  `min`/above `max`, off the step grid, a fraction for an integer, the wrong type, an unlisted
+  option, a duplicate member, an inverted range, a non-boolean, a date outside its bounds, a time
+  off its step) and fails a widget that accepts one (#279). The values come from the widget's
+  advertised `schema` and `constraints` only, never from the write path under test. Each widget
+  starts in a fresh session. Opt-in, because an accepted value fires `on_change`; `--json` adds an
+  `adversarial` list; works with `--mcp`. On Streamlit 1.68 it flags the open #89, #90, #101,
+  #113, #119 and #122. Widgets that advertise nothing to violate, such as a `text_input`, whose
+  `max_chars` isn't advertised (#97), are skipped.
+
+## 0.25.0 (2026-12-19)
+
+- **New:** `call --mcp` runs the call sequence (`--set`, `--click`, `--tool`/`--arg`, `--read`,
+  `--state`) over the MCP protocol (#277), through the same in-memory FastMCP client as
+  `check --mcp`, against the server `serve` builds with the same `--read-only`, `--allow`,
+  `--redact`, `--user` and `--context`. It is the CLI's only way to call an `@mcp_tool` the way
+  an agent does: the result is printed as FastMCP serializes it (a set as a list, a datetime in
+  ISO 8601; scalars unwrapped from FastMCP's `{"result": ...}` envelope), and `--arg` values are
+  validated against the tool's schema. `--strict` and the exit codes are unchanged. Without
+  `--mcp`, `call` is unchanged.
+
+## 0.24.0 (2026-12-18)
+
+- **New:** `check --mcp` runs the check over the MCP protocol (#275). An in-memory FastMCP
+  client connects to the server `serve` builds, so each `list_widgets`, `set_widget`, `click`
+  and `read_output` goes through JSON-RPC, FastMCP's argument validation and its serialization;
+  no subprocess, no port. It also checks the handshake: `initialize` names this version, and
+  `list_tools` advertises the core tools and every `@mcp_tool`, with `readOnlyHint` on the
+  read-only ones. A server `serve` can't build (an `@mcp_tool` FastMCP rejects) used to pass
+  `check`; it now fails `check --mcp`. `--json` adds a `protocol` list. Without `--mcp`,
+  `check` is unchanged.
+
+## 0.23.0 (2026-12-17)
+
+- **New:** `check --click` also clicks each enabled button and form submit button, each in a
+  fresh session, and fails one when the click is refused or makes the app raise (#273). A
+  crashing click handler used to pass `check` because buttons were always skipped. Opt-in,
+  because clicks run the app's handlers and their side effects; without it, buttons are still
+  skipped and `check` writes nothing new.
+
+## 0.22.1 (2026-12-16)
+
+- **Fix:** `call --read --state` prints both the outputs and session_state (#270). `--state` used
+  to win silently, dropping the outputs, including the result of the action just taken, and in
+  `--json` the `outputs` and `exception` fields too. With both flags, `--json` prints the full
+  `read_output` payload (outputs, session_state, exception), as the agent gets over MCP. Either
+  flag alone behaves as before.
+
+## 0.22.0 (2026-12-15)
+
+- **New:** `@mcp_tool(read_only=True)` declares a semantic tool that only reads (#268). It stays
+  callable on a `--read-only` server (CLI and MCP), carries the MCP `readOnlyHint` annotation,
+  and `inspect` marks it `[read-only]` (`"read_only": true` in `--json`). `--allow` still gates it
+  by name. Undeclared tools are still treated as writes and blocked by `--read-only`, so
+  existing servers behave as before.
+
+## 0.21.1 (2026-12-14)
+
+- **Fix:** a `color_picker`'s schema now carries the hex rule the write enforces,
+  `pattern: ^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$` (#102). It advertised a bare string, so an
+  agent following it could send `"red"` and be refused.
+- **Fix:** a `select_slider` no longer advertises `min`/`max`/`step`/`integer` in `constraints`
+  (#125). They were option indices, so the advertised `min` of `0` was refused while the options
+  themselves were accepted. Its `options` (and the schema's `enum`) are the whole domain.
+- With these, `check` (#263) no longer passes widgets whose advertised model is wrong in
+  these two ways: the model itself is now right.
+
+## 0.21.0 (2026-12-13)
+
+- **New:** `streamlit-mcp check app.py` writes each widget's reported value back to it and
+  reports PASS or FAIL per widget (#260). A widget fails when `set_widget` refuses its own
+  value, when the write makes the app raise, or when the value read back differs. Buttons
+  aren't clicked. Exit 1 on any failure (or an app exception), so it can gate CI; `--json` for
+  a machine-readable report. On a datetime `st.slider` it reports the known #83 failure.
+
+## 0.20.2 (2026-12-12)
+
+- **Fix:** an `st.data_editor` datetime cell needs both a date and a time,
+  `YYYY-MM-DDTHH:MM[:SS[.f]]`, as its picker sends (#258). A date-only (`"2026-05-20"`) or
+  time-only (`"09:30:00"`) string was accepted as success and stored a value that failed the
+  cell's own `format: "date-time"`. This completes #256 for datetime columns.
+  - **Behavior change:** a date-only string sent to a datetime cell, which 0.19.2-0.20.1
+    accepted, is now refused. Send `"2026-05-20T00:00"` instead.
+  - A UTC offset must match the column. An offset sent to a naive column, or none to a
+    timezone-aware one, crashed the app when Streamlit applied it, while the call reported
+    success; both are now refused up front. `column_types` still lists both kinds as `datetime`.
+
+## 0.20.1 (2026-12-11)
+
+- **Fix:** an `st.data_editor` date cell takes only a date (`YYYY-MM-DD`), and a time cell only a
+  time (`HH:MM`, `HH:MM:SS`, optionally with a fraction) (#256). The 0.19.2 check accepted any
+  string pandas could parse, so a date cell took `"09:30:00"` (read as today at 09:30) or
+  `"2026-03-01T09:30:00"`, and a time cell took `"2026-03-01"`, all reported as success. A
+  browser's picker can't produce those, and the stored value failed the column's own `format`.
+  Datetime cells are unchanged.
+
+## 0.20.0 (2026-12-10)
+
+- **New:** `serve --bearer-token-env VAR` and `--bearer-token-file PATH` read the HTTP/SSE bearer
+  token from an environment variable or from the first line of a file (#253). A `--bearer-token`
+  value is visible to anyone on the host in the process list and is kept in shell history.
+  - All three feed the same guard, so the 401 check, the fail-closed non-loopback rule and the
+    startup banner ("bearer token required", never the token) are unchanged.
+  - Give only one source. A named source that is unset, empty or unreadable stops `serve` with an
+    error; it never falls back to running without auth.
+  - Not in this release: `config` still writes the token it's given into the client's header, and
+    no environment variable is read unless named. Both are open questions on #253.
+
+## 0.19.3 (2026-12-10)
+
+- **Fix:** an `st.data_editor` date column's cells read as a date, `"2026-01-15"`, in `rows` and
+  `table` (#252). pandas wrote them as a midnight datetime, `"2026-01-15T00:00:00.000"`, which
+  failed the `format: "date"` the cell schema has advertised since 0.19.2, so the value as read
+  wasn't valid against its own schema. Datetime and time columns were already right, and the
+  value still round-trips through `set_widget`.
+
+## 0.19.2 (2026-12-08)
+
+- **Fix:** an `st.data_editor` date, datetime or time column now checks its cells (#250). An
+  unparseable value such as `"not_a_date"`, `"2026-13-99"` or `12345` was accepted, stored in the
+  edits, and reported as success (CLI exit 0 even with `--strict`, MCP `isError` false), while
+  Streamlit turned it into an empty cell with only a stderr traceback. A browser's date picker
+  can't produce it. It's now rejected up front with the edits so far left intact, as number
+  columns have been since 0.15.1 (#218).
+  - A cell takes an ISO string (`"2026-01-15"`, `"2026-01-15T09:30:00"`, `"09:30:00"`), or `null`
+    to clear it. The check is Streamlit's own parse (`pd.Timestamp`), so any string Streamlit
+    stores correctly is accepted; `"now"`/`"today"` are refused because they aren't a fixed date.
+  - `constraints.column_types` lists these columns as `datetime`, `date` or `time`, and the
+    schema gives each cell `{"type": ["string", "null"], "format": "date-time"|"date"|"time"}`.
+    Previously the column was in the schema's column list but had no type.
+  - `DateColumn`/`DatetimeColumn` `min_value`/`max_value` in `column_config` aren't checked yet.
+
+## 0.19.1 (2026-12-07)
+
+- **Docs:** the README's trust model showed `GET /health` answering `{"status": "ok"}` and said it
+  revealed nothing else, but it answers `{"status": "ok", "server": "streamlit-mcp"}` (#248). The
+  `server` field is deliberate (since 0.11.0) and names only the product, as `initialize` does; the
+  README now shows the real body and what it leaves out. docs/security.md was already right, and a
+  test now checks both against the endpoint.
+
+## 0.19.0 (2026-12-06)
+
+- **New:** an `st.data_editor`'s value includes `table`, the grid as a browser shows it: the
+  app's `rows` with the `edits` applied, deleted rows dropped and added rows appended (#242). An
+  agent that edited a grid the app never re-renders had only the original rows and a patch, and
+  had to apply it itself, where row numbers refer to the original data even after a delete.
+  - It's additive: `rows` and `edits` are unchanged. It's on every surface that reports the value
+    (`list_widgets`/`get_layout`, `inspect`), and inside a form it shows held edits as the grid does.
+  - The value with `table` still round-trips through `set_widget` and is valid against its own
+    schema. `table` is read-only like `rows`: a change made only to `table` is refused with a
+    pointer to `edits`, rather than silently dropped.
+  - It's the editor's own state, not the frame the app gets back (no index, no dtype conversion),
+    so what the app computes from the edits is still read from what it renders. This replaces the
+    earlier decision not to report an edited table at all.
+
+## 0.18.1 (2026-12-06)
+
+- **Fix:** a relative app path is resolved against the working directory on every surface (#244,
+  #91). The README's `streamlit-mcp serve app.py`, run from the app's directory, printed a banner
+  naming the right file and then failed every tool call with `AppTest script not found` at a path
+  inside site-packages; `inspect app.py` and `call app.py` failed the same way. Streamlit 1.67+
+  resolves a relative path against the file that calls `AppTest.from_file` (on the locked 1.58,
+  only a missing file was reported at the wrong path). An MCP client config still needs an
+  absolute path, since the client starts the server from its own directory.
+
+## 0.18.0 (2026-11-30)
+
+- **New:** `--context key=value` sets what the app reads as `st.context`, on `serve`, `inspect`,
+  `call` and `config` (#239). An app that varies by locale or timezone showed only its default
+  branch, because AppTest sends no browser context, so e.g. a French UI was unreachable.
+  - Keys: `locale`, `timezone`, `url`, `timezone_offset` (integer minutes), `is_embedded`
+    (true/false) and `theme` (`light` or `dark`; the issue proposed an object, but Streamlit
+    takes the color scheme name). Each value is read as its key's type, not guessed from the
+    text as `--user` does, since `timezone_offset` is a number while `locale=123` is a string.
+  - Headers, cookies and `ip_address` aren't settable in AppTest, so they're refused up front
+    with the supported keys, as are a bad type and an unknown theme.
+  - Every MCP session sees the same context. `serve`'s status line names the keys, not the
+    values. With no `--context`, nothing changes.
+  - Works on the locked Streamlit 1.58 (whose AppTest has no `context`) as well as 1.67+. On
+    1.58 a key left out reads as its empty value rather than `None` once any key is set.
+
+## 0.17.0 (2026-11-28)
+
+- **New:** `--user key=value` sets what the app reads as `st.user`, on `serve`, `inspect`, `call`
+  and `config` (#235). An app gated on `if st.user.is_logged_in:` crashed with no widgets, and one
+  using `st.user.get("is_logged_in", False)` showed only its logged-out branch, so its real UI was
+  unreachable over both the CLI and MCP.
+  - `--user is_logged_in=true --user email=alice@example.com` renders the logged-in branch;
+    `--user is_logged_in=false` the logged-out one. Every MCP session sees the same user.
+  - It replaces AppTest's default test user rather than adding to it. Values are strings as
+    written, except `true`/`false`/`null` and JSON objects or arrays (so an OIDC `sub` that looks
+    numeric stays a string, and `tokens={...}` fills `st.user.tokens`). `is_logged_in` must be a
+    boolean.
+  - With no `--user`, nothing changes. `serve`'s status line names the keys set, never the values.
+  - Works on the locked Streamlit 1.58, whose AppTest has no `user` to set, as well as 1.67+.
+  - Not included: an MCP tool to switch users mid-session (the issue's optional `set_user`).
+
+## 0.16.1 (2026-11-26)
+
+- **Fix:** a Plotly area chart read as `plotly line chart`, though `st.area_chart` reads
+  `area chart` (#231). A filled scatter trace is now `plotly area chart`. This covers
+  `go.Scatter(fill="tozeroy")` and the like, and `px.area`, which sets no `fill` but a
+  `stackgroup` that Plotly fills. A stack drawn with `fill="none"`, and a `fill="toself"` shape,
+  keep their line or scatter label. The records were already right.
+
+## 0.16.0 (2026-11-25)
+
+- **New:** `st.plotly_chart` is a `chart` output (#229). It was dropped from every read surface,
+  though Plotly is the charting library Streamlit apps use most and the figure carries its data.
+  - It's read from the figure JSON Streamlit sends, so plotly isn't a dependency. Plotly's
+    base64 typed arrays (how it writes numpy and pandas data) are decoded.
+  - Scatter, line and bar traces become records of `{x, series, value}`, the shape of a native
+    chart of several series, under the same 200-point cap, cut along x. A trace's series is its
+    name, or for a single unnamed trace (Plotly Express) the y-axis title. A horizontal bar reads
+    its categories from `y`.
+  - Other trace types (histogram, box, pie, maps, 3-D) aren't read: a histogram's bars are
+    computed from raw samples, so its samples would misstate what's plotted. The text names them
+    as not captured, so the chart still shows.
+
+## 0.15.5 (2026-11-24)
+
+- **Fix:** a `data_editor`'s reported `value` failed the `schema` it advertises (#227). The value
+  is `{rows, edits}`, but the schema described only the `edit`/`add`/`delete` patch, with
+  `additionalProperties: false`. It was the only widget whose value failed its own schema.
+  - As for every other widget (#57), the value as read is now a valid write: sending
+    `{rows, edits}` back replaces the edit state with the one it holds, so the table read earlier
+    is restored. The edits go through every check a patch does (rows, columns, cell types,
+    `column_config` rules, disabled columns, a fixed set of rows).
+  - `rows` is optional. If it's sent, it must match the app's data, since only `edits` change
+    the table.
+  - The schema gains `rows` and `edits`. `edit`/`add`/`delete` are unchanged and still
+    accumulate, so existing callers aren't affected.
+  - An empty disabled cell in an added row is no longer stored, so the state stays within the
+    schema.
+
+## 0.15.4 (2026-11-23)
+
+- **Fix:** a form built with `st.form(..., clear_on_submit=True)` never cleared (#225). After the
+  submit, its fields kept reporting the submitted values on every later read, while a browser
+  shows them reset. AppTest has no frontend, and the frontend is what does the clearing. Now
+  the fields read as their defaults right after the submit, which itself still runs with the
+  submitted values. This matches the browser exactly: Streamlit's frontend resets each field as
+  a new *unsubmitted* form value, so `session_state` keeps the submitted values until the next
+  submit, which sends the defaults unless the fields are set again. Defaults come from each
+  widget's own Streamlit deserializer, and a `data_editor` in the form clears its edits.
+
+## 0.15.3 (2026-11-22)
+
+- **Fix:** a disabled `data_editor`, or a disabled column, could still be edited (#223). The edit
+  landed and the call reported success, though a browser shows both read-only. AppTest's
+  disabled-widget guard never ran, because editor edits go through `session_state`.
+  - A whole editor built with `disabled=True` now rejects every edit with the standard
+    disabled-widget message. `null` (a reset) is still allowed.
+  - A column disabled with `disabled=[...]` or `column_config` `disabled=True` rejects edits,
+    including clearing a cell. In an added row, its cells must stay empty.
+  - Disabled columns are listed in `constraints.disabled_columns` and left out of the write
+    schema.
+  - `step` and `required` still aren't checked.
+
+## 0.15.2 (2026-11-20)
+
+- **Fix:** a `data_editor` cell ignored the app's `column_config` value rules (#220). A
+  `SelectboxColumn` cell took any string, and a `NumberColumn` cell took numbers past its
+  `min_value`/`max_value`. A browser's cell editor can't produce either, yet both were stored and
+  reported as success. Both are now rejected with the table left as it was, using the same
+  messages as a standalone `selectbox` / `number_input`:
+  `'BOGUS' is not a valid option for status in edit of row 0; choose one of ['open', 'closed']`.
+  The rules are advertised in `constraints.column_rules` and in the widget schema (`enum`,
+  `minimum`, `maximum`). Other `column_config` settings, such as `step`, `disabled` and
+  `required`, aren't checked.
+
+## 0.15.1 (2026-11-19)
+
+- **Fix:** a `data_editor` cell value wasn't checked against its column's type (#218). A string
+  sent into an integer column was accepted, then Streamlit coerced it to `NaN` with only a stderr
+  traceback, and the call reported success (even with `--strict`). The bad edit also stayed in
+  place for later calls. Integer, number, boolean and all-string columns are now type-checked
+  the way a browser's cell editor is: a value that doesn't fit is rejected and the table is left
+  as it was (`qty in edit of row 0 must be an integer; got 'not_a_number'`). An integral number
+  such as `4.0` is accepted in an integer column as `4`, and `null` still clears a cell.
+  The column types are advertised in `constraints.column_types` and the widget schema, so an
+  agent can see them before writing. Other columns, such as dates, aren't checked.
+
+## 0.15.0 (2026-11-19)
+
+- **Feature:** `st.data_editor` is now a drivable widget instead of an unsupported element (#204).
+  `set_widget` (and `call --set`) takes Streamlit's own edit protocol:
+  `{"edit": {"0": {"qty": 5}}, "add": [{"qty": 1}], "delete": [1]}`. Row numbers are positions
+  in the app's original data, edits accumulate, and `null` resets the table. Adding or deleting
+  rows needs `num_rows="dynamic"` (advertised as `constraints.dynamic`); an unknown row or column
+  is rejected without changing anything. Inside an `st.form`, edits are held until submit.
+  Its value is `{"rows": <the app's original data>, "edits": ...}`: AppTest never holds the
+  edited table, so read the result from what the app renders.
+
+## 0.14.4 (2026-11-18)
+
+- **Fix:** an altair or `vega_lite_chart` chart's summary listed columns the chart doesn't draw
+  (#216). What a chart plots was taken as every column but the x-axis and colour, so a frame
+  carrying an extra `notes` column read `revenue, notes over Jan, Feb, Mar`. The plotted field
+  now comes from the chart's own `y` encoding (`x` for a horizontal chart): `revenue over Jan,
+  Feb, Mar`. Fields used only for tooltips or detail aren't counted as plotted. `data` still
+  returns every column, unchanged.
+
+## 0.14.3 (2026-11-17)
+
+- **Fix:** a one-column native chart whose column is named `x` came back as
+  `chart (data not readable)` with no data (#213). Its generated index was renamed to `x` too,
+  and two columns with one name can't be serialized. Generated columns now take a name only if
+  the chart's own columns don't use it: here the index becomes `index`, and the chart reads
+  `line chart: x over 0, 1, 2 (3 points)`.
+- **Fix:** a chart drawn with `horizontal=True` summarized its axes inverted (#215):
+  `bar chart: region over 10, 20, 30` instead of `sales over east, west, north`. Streamlit draws
+  it by swapping the x and y channels, so when `x` holds the measured values and `y` doesn't, `y`
+  is now read as the axis. A horizontal chart summarizes exactly like its vertical twin.
+
+## 0.14.2 (2026-11-15)
+
+- **Fix:** a chart's summary assumed its x-axis column was named `x` (#211). A native chart of a
+  DataFrame with a named index (`month`), or one built with an explicit `x=`, keeps that name,
+  so the summary listed raw columns (`month, series, value`) and the 0.14.1 x-axis cap fell back
+  to a flat cut. The x-axis and colour fields are now read from the chart's own encoding:
+  `revenue, cost over 2026-01, 2026-02, 2026-03` either way, `a, b over 1, 2, 3` for
+  `x="t", y=["a", "b"]`, and `sales by region (east, west) over Mon, Tue` for an explicit
+  `color=`. Charts built with explicit columns (altair, `vega_lite_chart`) now read `y over x`
+  too, instead of listing their columns.
+
+## 0.14.1 (2026-11-14)
+
+- **Fix:** a capped multi-series chart returned an incoherent subset (#209). Native charts send
+  their points series by series, so cutting the first 200 kept the leading series whole and cut
+  the last one short or dropped it, while the summary still listed it. A chart of several series
+  is now cut along the x-axis: `data` holds the first x-values for every series, and the summary
+  says so (`data has the first 66 of 80 x-values, for all 3 series`).
+
+## 0.14.0 (2026-11-13)
+
+- **New:** charts are read as outputs (#207). `st.line_chart`, `bar_chart`, `area_chart`,
+  `scatter_chart`, `altair_chart` and `vega_lite_chart` were dropped from every read surface, so
+  an agent driving a dashboard saw its metrics and tables but not its charts. Each is now an
+  output of kind `chart` with a one-line summary (`line chart: revenue, cost over Jan, Feb, Mar
+  (6 points)`) and a `data` field holding the plotted records, capped at 200 points. Native
+  charts' generated column names become `x`, `series` and `value`. Other outputs keep their
+  `{"kind", "text"}` shape. Plotly, pyplot, maps and images are still not captured.
+
+## 0.13.0 (2026-11-12)
+
+- **New:** `config --client vscode` prints a `.vscode/mcp.json` block (#203). VS Code reads a
+  `servers` key with an explicit `type` (`stdio`, `http` or `sse`) and silently ignores the
+  `mcpServers` block the other clients use, so the generic output never loaded there. The server
+  command, URL, bearer header, guardrail flags and bind check are the same as for every client.
+
+## 0.12.0 (2026-11-10)
+
+- **New:** `serve` prints a startup status block to stderr (#201): the app path, the transport
+  with its connect URL and, for HTTP/SSE, the `/health` URL, whether a bearer token is required,
+  and the active guardrails (read-only, allow-list, redacted keys). It is built from the guard
+  the engine enforces, so it shows what actually took effect, and it never prints the token.
+  stdout is untouched, so stdio's JSON-RPC channel stays clean.
+- **Fix:** a `--bearer-token` passed with the stdio transport was silently ignored (#146). The
+  status block now says it has no effect there and to use `--transport http` or `sse`.
+- `config` and the status block share one URL helper, so they agree on where the server is.
+
+## 0.11.1 (2026-11-09)
+
+- **Docs:** the README and `--redact`'s `--help` no longer overpromise (#199). They said a
+  redacted key "never leaves the server" and is withheld "on any read", but `--redact` scrubs
+  `session_state` only: if the app renders the value into an output, `read_output`/`get_layout`
+  still return that text. `docs/security.md` already stated this limitation; the README (the
+  PyPI page) and `--help` now say the same. Behavior is unchanged.
+
+## 0.11.0 (2026-11-08)
+
+- **New:** `GET /health` (and `/healthz`) on `serve --transport http|sse` answers
+  `200 {"status": "ok", "server": "streamlit-mcp"}`, with or without `--bearer-token` (#197).
+  Until now there was no URL an orchestrator could probe for liveness: with a token set, `/mcp`
+  fails closed with 401. The endpoint is reachable without the token, so it deliberately
+  returns no app path, state or version numbers. Use `--version` or the MCP handshake for
+  versions. The MCP endpoint still requires the token.
+
+## 0.10.2 (2026-11-07)
+
+- **Fix:** `config` no longer prints wiring that `serve` refuses to start (#195). With
+  `--transport http|sse` on a non-loopback host and no `--bearer-token`, it printed a `serve`
+  command that fails closed. It now applies the same check as `serve`, through one shared
+  function, and exits 1 with the same message.
+- **Fix:** for a wildcard bind (`--host 0.0.0.0` or `::`), `config` gives the client
+  `http://127.0.0.1:…` rather than the unconnectable wildcard, and notes on stderr that a client
+  on another machine needs this machine's address. An IPv6 host is bracketed in the URL.
+
+## 0.10.1 (2026-11-06)
+
+- **Fix:** redacting a widget no longer changes its advertised schema (#193). A widget's schema is
+  built from its current value: whether it's nullable, a range pair, or a multi-select. 0.10.0
+  withheld the value *before* building it, so a redacted text input or selectbox advertised
+  `null` as valid (and added it to the enum), which `set_widget` then rejected. The schema is now
+  built first and the value withheld afterward, so a redacted widget advertises exactly the
+  schema it would without `--redact`.
+
+## 0.10.0 (2026-11-05)
+
+- **New:** every widget reports the **`form`** it belongs to (#189), on `list_widgets`,
+  `get_layout` and `inspect` (`[form: login]`); it is `null` outside a form. In an app with two
+  forms an agent had no way to tell which submit button sends which fields, and the wrong one
+  silently discarded the held fields. It now clicks the submit whose `form` matches.
+- **New:** **`--redact <key>`** on `serve`, `call`, `inspect` and `config` (#191). The named
+  `session_state` key is dropped from every read: `get_state`, `read_output`, `get_layout`, and the
+  state a write returns. It covers keys that aren't widgets, such as a token an app stores after
+  login, which `--allow` deliberately keeps. A redacted widget is still listed and settable, but
+  its value is withheld (`"redacted": true`).
+- **New:** **`streamlit-mcp config <app>`** prints ready-to-paste MCP client wiring with the app
+  path made absolute (#190). The default is an `mcpServers` JSON block, and
+  `--client claude-code` prints a `claude mcp add` command. Guardrail flags carry into the server
+  command, and `--transport http|sse` prints the URL wiring (with the bearer header). It warns if
+  the app file doesn't exist.
+
+## 0.9.2 (2026-11-02)
+
+- **Fix:** every identifier `list_widgets` advertises now resolves to the widget it was advertised
+  for (#186). A keyed widget is advertised by its key, but `_find` also matched it by its label. A
+  keyed `st.text_input("Search", key="q")` therefore took the handle of a button advertised as
+  `Search`: `click("Search")` failed with "'Search' is not a button", and
+  `set_widget("Search", ...)` wrote the text input while reporting success. `_find` now matches
+  each widget against its own advertised handle first, and both sides compute that handle with
+  one shared function. Naming a keyed widget by its label still works when no other widget is
+  advertised under that label.
+
+## 0.9.1 (2026-11-01)
+
+- **Fix:** an out-of-range rejection states the bound in the same form the schema advertises
+  (#182). 0.8.0 taught integer widgets to advertise `"maximum": 120`, but the rejection message
+  read the raw AppTest bound and said `maximum is 120.0`. The same message showed a date bound as
+  `datetime.date(2026, 6, 30)` rather than the `'2026-06-30'` a caller sends (#145). Both came from
+  the bound being read in two places; the check now uses the schema's accessor.
+
+## 0.9.0 (2026-11-01)
+
+Forms work again on current Streamlit, and a long-running HTTP/SSE server is safe to leave
+running: calls on one session are serialized and old sessions can be discarded.
+
+- **Fix:** the documented **`st.form` flow works on Streamlit 1.64+** (#151). `set_widget` used to
+  write a form field and rerun at once. From ~1.64 that rerun discards the pending value, so Submit
+  sent the *defaults* while every set had reported success. Earlier versions failed the other way:
+  the field committed to `session_state` with no submit at all (#130).
+
+    A form field is now held until its form's submit button is clicked, and the click sends every
+    held field in the same rerun, which is what a browser does. Until then the widget shows the
+    value you set, while `session_state` and the app's output are unchanged. A held value survives
+    other interactions before Submit, and each form's fields go only with that form's submit.
+    Invalid values are still rejected when set.
+
+- **Fix:** **concurrent calls on one session are serialized** (#178). FastMCP runs tools in a
+  threadpool, so two in-flight calls on one HTTP/SSE session drove the same AppTest from two
+  threads. That was worse than the README's caution suggested: 10 concurrent `click`s on one
+  session wedged AppTest until its 30s run timeout. A second call on a session now waits for the
+  first, different sessions still run in parallel, and creating a session is atomic (two
+  first-touch calls used to build and run the app twice).
+
+- **New:** **`serve --session-ttl SECONDS` and `--max-sessions N`** (#179). Every client session
+  used to live for the life of the process. A session idle past the TTL, or the least recently used
+  one beyond the cap, is discarded, and that client's next call starts a fresh app session. A
+  session with a call in flight is never discarded. Both are off by default, so nothing changes
+  unless you set them.
+
+- **CI:** tests now also run against the **newest Streamlit/FastMCP the dependency constraints
+  allow**, weekly and before every release, as well as against the lock. CI only ever ran the
+  locked Streamlit 1.58 while a fresh install got 1.65+, which is how #151 shipped unnoticed.
+  One test that hard-coded 1.58's inability to deselect a `st.pills` (1.66 can) now asserts the
+  real invariant instead: a clear either lands or is rejected, never a silent no-op.
+
+- **Docs:** the README and security page describe the new session behaviour in place of the old
+  "not disposed" / "no locking" caveats. `docs/security.md` had kept the stale "output capture is
+  planned" line that 0.8.0 fixed only in the README (#75). Usage now says `--arg` values are JSON,
+  like `--set` (#168).
+
+**Behavior changes:** setting a form field no longer changes `session_state` or reruns the app
+until the form is submitted. On Streamlit ≤1.63 a field used to commit immediately; code relying
+on that should click Submit.
+
+## 0.8.0 (2026-10-31)
+
+The newest nightly-dogfood findings. Most of them are one bug found five times: a numeric widget
+accepted a value it can't hold and reported success. Rather than patch each report, number_input
+and slider now go through **one** write guard, and integer-ness comes from the widget's declared
+type instead of being guessed from its current value.
+
+- **Fix:** a numeric `number_input` / `slider` (every handle of a range, too) now rejects, up
+  front and with the prior value intact:
+    - a **boolean** — `bool` is an `int` subclass, so `true` was stored as `1` while `"maybe"` was
+      rejected (#164 number_input, #169 slider);
+    - **NaN / ±inf** — NaN fails every comparison, so it passed the bounds check and AppTest reset
+      the widget to its *default*, wiping a prior valid value at `isError=False` (#158);
+    - a **fractional value on an integer widget** — including an empty `value=None` integer
+      input, which the old guard skipped because it had no current value to inspect (#161), and
+      an integer `slider`, which had no guard at all (#79).
+
+    A slider set from a string (`--set vol=55`) is now converted like a number_input, so
+    `vol=maybe` gets a clean message instead of a leaked `could not convert string to float`.
+
+- **Fix:** an integer `number_input`/`slider` advertises `{"type": "integer"}` with integer
+  bounds, not `{"type": "number", "minimum": 0.0}` — a schema that invited the very fractional
+  value it then rejects (#98). `constraints` carries `"integer": true` for these widgets.
+
+- **New:** every widget model carries **`disabled`** (#160). A disabled widget rejects writes
+  just as it does for a browser user; an agent can now see that before spending a call on it.
+
+- **Fix:** a `st.metric` delta now carries its **colour's verdict** — `Error rate: 5% (+2%, bad)`
+  vs `Revenue: $4,210 (+8%, good)` (#174). The sign alone doesn't say it: `delta_color="inverse"`
+  paints a rising error rate red, and the two used to read byte-identically. A neutral
+  (`delta_color="off"`) delta adds nothing.
+
+- **New:** **`st.toast`** text is captured as a `toast` output (#170) — usually the app's answer
+  to the action an agent just took ("Saved!"). It is reported after the document-order outputs,
+  since a toast floats over the page rather than sitting at a position in it.
+
+- **Fix:** CLI `call` parses each `--set` against the app *as it stands at that point*, so a
+  widget revealed by an earlier `--set` (a "show advanced" checkbox) gets the #43/#54 handling:
+  `comment=true` stays `"true"` rather than becoming `'True'`, and a revealed `["true","false"]`
+  selectbox accepts its own options (#172).
+
+- **Fix:** the MCP `initialize` handshake reports streamlit-mcp's version, not FastMCP's (#84);
+  `--version` also names the installed Streamlit, which governs AppTest's behaviour (#167, part).
+
+- **Docs:** the README's "known limitations" no longer calls `st.write`/`st.error` capture
+  "planned" — it shipped in 0.7.0 (#75).
+
+**Behavior changes:** integer widgets' schemas say `integer` (a schema-validating client now
+rejects `30.5` client-side, which the server already rejected). Widget models gain a `disabled`
+key. Metric text gains `, good`/`, bad` when the delta is coloured. `outputs` may contain `toast`
+entries. Writes that used to "succeed" with a boolean, NaN or a truncated fraction now fail.
+
 ## 0.7.1 (2026-07-19)
 
 Documentation fix. `README.md` is the PyPI long description, so this correction is the point of

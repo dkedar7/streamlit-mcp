@@ -24,14 +24,15 @@ class PermissionDenied(Exception):
     """Raised when a guard blocks a write or a disallowed widget."""
 
 
-def guard_semantic_tool(guard: Optional[Any], name: str) -> None:
+def guard_semantic_tool(guard: Optional[Any], name: str, *, read_only: bool = False) -> None:
     """Read-only / allow-list gate for ``@mcp_tool`` semantic tools, so guardrails cover the
     higher-level action surface too (origin: dogfood #26). Fail closed: since we can't know
-    whether a tool mutates, read-only blocks any tool, and an allow-list blocks a tool whose
-    name isn't listed (``--allow <tool-name>`` opts one back in)."""
+    whether a tool mutates, read-only blocks any tool its author didn't declare
+    ``read_only=True`` (#268), and an allow-list blocks a tool whose name isn't listed
+    (``--allow <tool-name>`` opts one back in), read-only or not."""
     if guard is None:
         return
-    if hasattr(guard, "can_write") and not guard.can_write():
+    if not read_only and hasattr(guard, "can_write") and not guard.can_write():
         raise PermissionDenied("server is in read-only mode")
     if hasattr(guard, "is_allowed") and not guard.is_allowed(name):
         raise PermissionDenied(f"tool {name!r} is not in the allow-list")
@@ -46,10 +47,7 @@ class Engine:
 
     # --------------------------------------------------------------- reads
     def list_widgets(self) -> dict:
-        models = self._visible_widgets()
-        for m in models:
-            m["schema"] = tool_schema_for(m)
-        return {"widgets": models}
+        return {"widgets": self._visible_widgets(with_schema=True)}
 
     def get_layout(self) -> dict:
         snap = self.rt.snapshot()
@@ -89,12 +87,26 @@ class Engine:
         return self.read_output()
 
     # --------------------------------------------------------------- guards
-    def _visible_widgets(self, snapshot=None) -> list[dict]:
+    def _visible_widgets(self, snapshot=None, *, with_schema: bool = False) -> list[dict]:
         snap = snapshot if snapshot is not None else self.rt.snapshot()
         models = widgets_to_models(snap)
         if self.guard is not None and hasattr(self.guard, "filter_widgets"):
             models = self.guard.filter_widgets(models)
+        if with_schema:
+            # Before redaction: the schema reads the value's shape (nullable, range pair,
+            # multi-select), and a withheld value must not change what a write accepts (#193).
+            for m in models:
+                m["schema"] = tool_schema_for(m)
+        # A widget keyed by a redacted name is still listed and drivable, but its current value
+        # is withheld, like the session_state entry it mirrors (#191).
+        for m in models:
+            if self._redacted(m.get("key")):
+                del m["value"]
+                m["redacted"] = True
         return models
+
+    def _redacted(self, key) -> bool:
+        return self.guard is not None and getattr(self.guard, "is_redacted", lambda k: False)(key)
 
     def _visible_state(self, snapshot) -> dict:
         """session_state with the values of allow-list-hidden widgets removed. Without this the
@@ -103,7 +115,10 @@ class Engine:
         write returns) — the allow-list would guard the widgets surface but not the state surface.
         Only keys that belong to a NON-allow-listed *widget* are dropped; non-widget app state
         (counters, flags an app stashes in session_state) is kept, so this doesn't over-hide."""
-        state = serialize_value(snapshot.session_state)
+        # --redact drops named keys outright, widget-backed or not (#191): the allow-list below
+        # deliberately keeps non-widget app state, which is exactly where a login token lives.
+        state = {k: v for k, v in serialize_value(snapshot.session_state).items()
+                 if not self._redacted(k)}
         if self.guard is None or getattr(self.guard, "allow_list", None) is None:
             return state
         hidden: set[str] = set()

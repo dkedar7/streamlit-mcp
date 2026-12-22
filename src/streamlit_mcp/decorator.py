@@ -27,6 +27,7 @@ class SemanticToolSpec:
     name: str
     description: str
     func: Callable
+    read_only: bool = False  # the author vouches it changes nothing, so --read-only allows it (#268)
 
 
 _REGISTRY: dict[str, SemanticToolSpec] = {}
@@ -43,7 +44,7 @@ def _origin(fn: Callable) -> tuple:
 
 
 def mcp_tool(func: Optional[Callable] = None, *, name: Optional[str] = None,
-             description: Optional[str] = None):
+             description: Optional[str] = None, read_only: bool = False):
     """Register ``func`` as a semantic MCP tool. Usable bare or with arguments::
 
         @mcp_tool
@@ -51,7 +52,16 @@ def mcp_tool(func: Optional[Callable] = None, *, name: Optional[str] = None,
 
         @mcp_tool(name="reset_all", description="Reset everything")
         def reset(): ...
-    """
+
+        @mcp_tool(read_only=True)
+        def list_reports(): ...
+
+    A tool counts as a write unless declared ``read_only=True``: ``--read-only`` blocks it, because
+    streamlit-mcp can't tell whether its code mutates. ``read_only=True`` is the author's word that
+    it doesn't; such a tool stays callable under ``--read-only`` and carries the MCP
+    ``readOnlyHint``. ``--allow`` still gates it by name (#268)."""
+    if not isinstance(read_only, bool):
+        raise TypeError(f"read_only must be True or False, got {read_only!r}")
 
     def register(fn: Callable) -> Callable:
         tool_name = name or fn.__name__
@@ -66,6 +76,7 @@ def mcp_tool(func: Optional[Callable] = None, *, name: Optional[str] = None,
             name=tool_name,
             description=description or (fn.__doc__ or "").strip(),
             func=fn,
+            read_only=read_only,
         )
         return fn
 
