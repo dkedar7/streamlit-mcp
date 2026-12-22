@@ -20,6 +20,7 @@ classifiers = [
 dependencies = [
     "streamlit>=1.58",
     "fastmcp>=3,<4",
+    "pydantic-core>=2,<3",
 ]
 
 [project.urls]

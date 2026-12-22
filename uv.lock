@@ -2513,6 +2513,7 @@ version = "0.27.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },
+    { name = "pydantic-core" },
     { name = "streamlit" },
 ]
 
@@ -2528,6 +2529,7 @@ docs = [
 requires-dist = [
     { name = "fastmcp", specifier = ">=3,<4" },
     { name = "mkdocs-material", marker = "extra == 'docs'", specifier = ">=9" },
+    { name = "pydantic-core", specifier = ">=2,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7" },
     { name = "streamlit", specifier = ">=1.58" },
 ]
