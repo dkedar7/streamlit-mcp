@@ -46,6 +46,24 @@ def test_call_click_and_state(capsys):
     assert "'agent'" in out  # name applied
 
 
+@pytest.mark.parametrize("mode", [[], ["--mcp"]], ids=["direct", "mcp"])
+@pytest.mark.parametrize("actions, expected", [
+    (["--click", "Clear", "--set", "Name=after"], "after"),
+    (["--set", "Name=before", "--click", "Clear"], ""),
+    (["--set", "Name=before", "--click", "Clear", "--set", "Name=after"], "after"),
+])
+def test_call_preserves_widget_action_order(tmp_path, capsys, mode, actions, expected):
+    app = tmp_path / "ordered_app.py"
+    app.write_text(
+        'import streamlit as st\n'
+        'if st.button("Clear"):\n'
+        '    st.session_state["name"] = ""\n'
+        'st.text_input("Name", key="name")\n'
+    )
+    assert _run(["call", str(app), *mode, *actions, "--state", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["name"] == expected
+
+
 def test_call_typed_values(capsys):
     # JSON-typed values: bool for checkbox, int for number, list for multiselect
     assert _run(["call", APP, "--set", "Agree=true", "--set", "Age=41",
@@ -110,6 +128,22 @@ def test_inspect_json_includes_tools(capsys):
 def test_call_invokes_semantic_tool(capsys):
     assert _run(["call", SEMANTIC_APP, "--tool", "reset_all"]) == 0
     assert json.loads(capsys.readouterr().out) == {"ok": True}
+
+
+@pytest.mark.parametrize("mode", [[], ["--mcp"]], ids=["direct", "mcp"])
+def test_call_awaits_async_semantic_tool(capsys, mode):
+    app = str(Path(__file__).parent / "apps" / "async_semantic_app.py")
+    assert _run(["call", app, *mode, "--tool", "compute_total",
+                 "--arg", "label=sample", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"label": "sample", "total": 42}
+
+
+def test_call_reports_async_semantic_tool_error(capsys):
+    app = str(Path(__file__).parent / "apps" / "async_semantic_app.py")
+    assert _run(["call", app, "--tool", "compute_total", "--arg", "label=fail"]) == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "cannot compute total" in out.err
 
 
 def test_call_unknown_tool_errors(capsys):

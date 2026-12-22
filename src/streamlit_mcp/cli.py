@@ -8,16 +8,20 @@ holds by construction. Guardrail flags apply identically to the CLI and the serv
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
+import os
+import re
+import shlex
 import sys
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Callable, Optional
 
-from . import __version__
 from .decorator import registered_semantic_tools
 from .engine import Engine, guard_semantic_tool
 from .guardrails import Guardrails
-from .runtime import SUPPORTED_KINDS, AppTestRuntime
+from .runtime import CONTEXT_FIELDS, SUPPORTED_KINDS, AppTestRuntime, validate_context
 
 
 def _force_utf8_output() -> None:
@@ -54,17 +58,109 @@ def build_guardrails(args: argparse.Namespace) -> Optional[Guardrails]:
     read_only = getattr(args, "read_only", False)
     allow = getattr(args, "allow", None)
     bearer = getattr(args, "bearer_token", None)
-    if not read_only and not allow and not bearer:
+    redact = getattr(args, "redact", None)
+    if not read_only and not allow and not bearer and not redact:
         return None
     return Guardrails(
         read_only=read_only,
         allow_list=set(allow) if allow else None,
         bearer_token=bearer,
+        redact_keys=set(redact) if redact else None,
     )
 
 
+def resolve_bearer_token(args: argparse.Namespace) -> None:
+    """Set ``args.bearer_token`` from ``--bearer-token-env``/``--bearer-token-file`` (#253).
+
+    A token on the command line is visible to anyone on the host (``ps``) and kept in shell
+    history; these read it from an environment variable or a file instead. Only one source may
+    be given, and a named source that is missing or empty is an error, never "no auth". The
+    token itself never appears in a message."""
+    env = getattr(args, "bearer_token_env", None)
+    path = getattr(args, "bearer_token_file", None)
+    given = [f for f, v in (("--bearer-token", getattr(args, "bearer_token", None)),
+                            ("--bearer-token-env", env), ("--bearer-token-file", path))
+             if v is not None]
+    if len(given) > 1:
+        raise ValueError(f"pass only one of {', '.join(given)}: each sets the bearer token")
+    if env is not None:
+        token = os.environ.get(env, "").strip()
+        if not token:
+            raise ValueError(f"--bearer-token-env {env}: that environment variable is not set "
+                             "or is empty")
+        args.bearer_token = token
+    elif path is not None:
+        try:
+            lines = Path(path).expanduser().read_text(encoding="utf-8").splitlines()
+        except OSError as e:
+            raise ValueError(f"--bearer-token-file {path}: can't read it "
+                             f"({e.strerror or e})") from None
+        token = lines[0].strip() if lines else ""
+        if not token:
+            raise ValueError(f"--bearer-token-file {path}: its first line is empty")
+        args.bearer_token = token
+
+
+def parse_user(items: Optional[list[str]]) -> Optional[dict]:
+    """The ``--user key=value`` flags as the dict the app reads as ``st.user`` (#235), or None
+    when none were given (AppTest's default test user).
+
+    A value is the string as written, except ``true``/``false``/``null`` and a JSON object or
+    array, which are parsed. Numbers stay strings: identity claims such as an OIDC ``sub`` are
+    strings even when they look numeric. ``is_logged_in`` must be true or false."""
+    if not items:
+        return None
+    user: dict = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ValueError(f"--user expects 'key=value', got {item!r}")
+        value: Any = raw
+        if raw in ("true", "false", "null") or raw.lstrip()[:1] in ("{", "["):
+            try:
+                value = json.loads(raw)
+            except ValueError:
+                raise ValueError(f"--user {key}: {raw!r} is not valid JSON") from None
+        if key == "is_logged_in" and not isinstance(value, bool):
+            raise ValueError(f"--user is_logged_in must be true or false, got {raw!r}")
+        user[key] = value
+    return user
+
+
+def parse_context(items: Optional[list[str]]) -> Optional[dict]:
+    """The ``--context key=value`` flags as the dict the app reads as ``st.context`` (#239), or
+    None when none were given (AppTest's empty context).
+
+    Each key has one type, so the value is read as that type rather than guessed from its text:
+    ``timezone_offset`` an integer, ``is_embedded`` true/false, ``theme`` light/dark, and the rest
+    (locale, timezone, url) the string as written. ``null`` leaves a key unset."""
+    if not items:
+        return None
+    context: dict = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ValueError(f"--context expects 'key=value', got {item!r}")
+        kind = CONTEXT_FIELDS.get(key, (None, str))[1]
+        value: Any = raw
+        if raw == "null":
+            value = None
+        elif kind is bool and raw in ("true", "false"):
+            value = raw == "true"
+        elif kind is int and re.fullmatch(r"[+-]?\d+", raw.strip()):
+            value = int(raw)
+        context[key] = value
+    try:
+        return validate_context(context)
+    except ValueError as e:
+        raise ValueError(f"--context: {e}") from None
+
+
 def _engine(args: argparse.Namespace) -> Engine:
-    rt = AppTestRuntime(args.app)
+    rt = AppTestRuntime(args.app, user=parse_user(getattr(args, "user", None)),
+                        context=parse_context(getattr(args, "context", None)))
     rt.run()
     return Engine(rt, guard=build_guardrails(args), app_path=args.app)
 
@@ -167,16 +263,105 @@ def _with_exception(payload: dict, exception: Optional[str]) -> dict:
 def cmd_serve(args: argparse.Namespace) -> int:
     from .server import serve
     try:
+        resolve_bearer_token(args)
         serve(
             args.app,
             transport=args.transport,
             host=args.host,
             port=args.port,
             guard=build_guardrails(args),
+            session_ttl=args.session_ttl,
+            max_sessions=args.max_sessions,
+            user=parse_user(args.user),
+            context=parse_context(args.context),
         )
     except ValueError as e:  # fail-closed / bad transport -> clean message, not a traceback
         print(str(e), file=sys.stderr)
         return 1
+    return 0
+
+
+def _serve_args(args: argparse.Namespace, app: str) -> list[str]:
+    """The ``serve`` argv that reproduces this config's app, transport and guardrails."""
+    argv = ["serve", app]
+    if args.transport != "stdio":
+        argv += ["--transport", args.transport, "--host", args.host, "--port", str(args.port)]
+    if args.read_only:
+        argv.append("--read-only")
+    for flag, values in (("--allow", args.allow), ("--redact", args.redact),
+                         ("--user", getattr(args, "user", None)),
+                         ("--context", getattr(args, "context", None))):
+        for v in values or []:
+            argv += [flag, v]
+    if args.bearer_token:
+        argv += ["--bearer-token", args.bearer_token]
+    return argv
+
+
+def _client_url(host: str, port: int, transport: str) -> str:
+    """The URL a client dials for a server bound to ``host`` (shared with serve's status line)."""
+    from .server import WILDCARD_HOSTS, client_url
+    if host in WILDCARD_HOSTS:
+        print(f"note: the server binds every interface ({host or 'all'}); the URL below uses "
+              "127.0.0.1, so for a client on another machine replace it with this machine's "
+              "address", file=sys.stderr)
+    return client_url(host, port, "mcp" if transport == "http" else "sse")
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    """Print ready-to-paste MCP client wiring for an app, with its path made absolute (#190).
+
+    A client launches the server from its own working directory, so a relative app path in a
+    client config points somewhere else; resolving it here makes the snippet correct as printed."""
+    app = Path(args.app).expanduser().resolve()
+    if not app.is_file():
+        print(f"warning: {app} does not exist (yet); the client will fail to start it",
+              file=sys.stderr)
+    try:
+        # serve would refuse a malformed --user/--context; don't print a config for it
+        parse_user(getattr(args, "user", None))
+        parse_context(getattr(args, "context", None))
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    serve_argv = _serve_args(args, str(app))
+    if args.transport == "stdio":
+        if args.client == "claude-code":
+            print(shlex.join(["claude", "mcp", "add", args.name, "--", "uvx", "streamlit-mcp",
+                              *serve_argv]))
+            return 0
+        entry: dict = {"command": "uvx", "args": ["streamlit-mcp", *serve_argv]}
+    else:
+        from .server import check_bind
+        try:
+            check_bind(args.transport, args.host, bool(args.bearer_token))
+        except ValueError as e:  # the serve command below would be refused; say so, print nothing
+            print(str(e), file=sys.stderr)
+            return 1
+        # The client connects to a server you run yourself; print that command for reference.
+        print("# start the server with: " + shlex.join(["uvx", "streamlit-mcp", *serve_argv]),
+              file=sys.stderr)
+        url = _client_url(args.host, args.port, args.transport)
+        if args.client == "claude-desktop":
+            print("Claude Desktop's config file only launches local stdio servers; use "
+                  "--transport stdio, or add the URL as a custom connector in its settings.",
+                  file=sys.stderr)
+            return 1
+        if args.client == "claude-code":
+            cmd = ["claude", "mcp", "add", "--transport", args.transport, args.name, url]
+            if args.bearer_token:
+                cmd += ["--header", f"Authorization: Bearer {args.bearer_token}"]
+            print(shlex.join(cmd))
+            return 0
+        entry = {"url": url}
+        if args.bearer_token:
+            entry["headers"] = {"Authorization": f"Bearer {args.bearer_token}"}
+    if args.client == "vscode":
+        # VS Code's .vscode/mcp.json keys servers under "servers" and needs an explicit "type";
+        # it silently ignores an mcpServers block (#203). The entry itself is the same.
+        print(json.dumps({"servers": {args.name: {"type": args.transport, **entry}}}, indent=2))
+        return 0
+    print(json.dumps({"mcpServers": {args.name: entry}}, indent=2))
     return 0
 
 
@@ -193,7 +378,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     if exception is None and not args.layout:
         exception = eng.read_output().get("exception")
     # Human<->agent parity: surface @mcp_tool semantic tools the agent sees over MCP.
-    tools = [{"name": s.name, "description": s.description} for s in registered_semantic_tools()]
+    tools = [{"name": s.name, "description": s.description, "read_only": s.read_only}
+             for s in registered_semantic_tools()]
     if tools:
         out["tools"] = tools
     if args.json:
@@ -201,7 +387,10 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         return _report_exception(exception, args)
     for w in out["widgets"]:
         flag = " [action]" if w.get("action") else ""
-        print(f"  {w['kind']:<13} {w['identifier']:<14} = {w['value']!r}{flag}")
+        if w.get("form"):
+            flag += f" [form: {w['form']}]"
+        value = "<redacted>" if w.get("redacted") else repr(w.get("value"))
+        print(f"  {w['kind']:<13} {w['identifier']:<14} = {value}{flag}")
     if args.layout:
         for o in out.get("outputs", []):
             print(f"  [{o['kind']}] {o['text']}")
@@ -218,22 +407,56 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     if tools:
         print("  tools:")
         for t in tools:
-            print(f"    {t['name']:<14} {t['description']}")
+            flag = " [read-only]" if t["read_only"] else ""
+            print(f"    {t['name']:<14} {t['description']}{flag}")
     return _report_exception(exception, args)
 
 
 def cmd_call(args: argparse.Namespace) -> int:
+    if not getattr(args, "mcp", False):
+        return _run_call(args, None)
+    # --mcp (#277): the same sequence through FastMCP's in-memory client and the server serve
+    # builds, guardrails included, so the output is what an agent receives over MCP.
+    quieted = logging.getLogger("fastmcp")
+    saved_level = quieted.level
+    quieted.setLevel(logging.CRITICAL)  # a refused call is reported below, not as a traceback
+    eng = None
+    try:
+        try:
+            server = _mcp_server(args.app, parse_user(getattr(args, "user", None)),
+                                 parse_context(getattr(args, "context", None)),
+                                 guard=build_guardrails(args))
+            eng = McpEngine(server)
+        except Exception as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        return _run_call(args, eng)
+    finally:
+        if eng is not None:
+            eng.close()
+        quieted.setLevel(saved_level)
+
+
+def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
+    """``call``'s sequence, on the Engine or, when ``mcp`` is given, over MCP."""
     if args.tool:  # invoke a @mcp_tool semantic tool — the CLI counterpart of the MCP call
         try:
-            _engine(args)  # runs the app, registering its @mcp_tool definitions
+            if mcp is None:
+                _engine(args)  # runs the app, registering its @mcp_tool definitions
             spec = next((s for s in registered_semantic_tools() if s.name == args.tool), None)
             if spec is None:
                 names = [s.name for s in registered_semantic_tools()]
                 raise ValueError(f"no semantic tool named {args.tool!r}"
                                  + (f"; available: {names}" if names else ""))
-            guard_semantic_tool(build_guardrails(args), args.tool)  # read-only / allow-list gate
             kwargs = dict(_split_assignment(a) for a in (args.arg or []))
-            result = spec.func(**kwargs)
+            if mcp is not None:  # the server applies the guardrails and the tool's schema
+                result = mcp.call_tool(args.tool, kwargs)
+            else:
+                guard_semantic_tool(build_guardrails(args), args.tool,  # read-only / allow-list
+                                    read_only=spec.read_only)
+                result = spec.func(**kwargs)
+                if asyncio.iscoroutine(result):
+                    result = asyncio.run(result)
         except Exception as e:
             print(str(e), file=sys.stderr)
             return 1
@@ -243,55 +466,636 @@ def cmd_call(args: argparse.Namespace) -> int:
             print(result if isinstance(result, str) else json.dumps(result, default=str))
         return 0
     try:
-        eng = _engine(args)
-        targets = _set_targets(eng)
-        for item in args.set or []:
+        eng = _engine(args) if mcp is None else mcp
+        for option, item in args.widget_actions or ():
+            if option == "--click":
+                eng.click(item)
+                continue
             if "=" not in item:
                 raise ValueError(f"--set expects 'identifier=value', got {item!r}")
             ident, raw = item.split("=", 1)
             ident = ident.strip()
-            eng.set_widget(ident, _resolve_value(targets.get(ident), raw))
-        for ident in args.click or []:
-            eng.click(ident)
-        result = eng.get_state() if args.state else eng.read_output()
+            # An earlier action can reveal the widget, so resolve against the current app.
+            eng.set_widget(ident, _resolve_value(_set_targets(eng).get(ident), raw))
+        # --read and --state together means both, not "--state wins" (#270): read_output already
+        # carries the outputs, session_state and exception, as it does for the agent over MCP.
+        both = args.read and args.state
+        state_only = args.state and not both
+        result = eng.get_state() if state_only else eng.read_output()
         # The structured app-level exception (present when the *served app* raised, as opposed to a
         # guardrail/load error). The agent sees it over MCP via read_output/get_layout, and --json
         # carries it, but the text CLI used to drop it — so a crashed app rendered as a clean
         # partial success at exit 0 (#58). get_state() doesn't carry it (parity with MCP get_state),
         # so read it from read_output when we're in --state mode.
-        exception = (result if not args.state else eng.read_output()).get("exception")
+        exception = (result if not state_only else eng.read_output()).get("exception")
     except Exception as e:  # CLI: surface any failure as a clean message + exit 1
         print(str(e), file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(_with_exception(result, exception), indent=2, default=str))
-    elif args.state:
+    elif state_only:
         for k, v in result.items():
             print(f"  {k} = {v!r}")
     else:
         for o in result.get("outputs", []):
             print(f"  [{o['kind']}] {o['text']}")
+        if both:  # the state block as inspect --layout prints it
+            print("  session_state:")
+            for k, v in (result.get("session_state") or {}).items():
+                print(f"    {k} = {v!r}")
     return _report_exception(exception, args)
 
 
+def _comparable(value: Any) -> str:
+    """A widget value as the agent receives it, for comparing a read before and after a write."""
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _skip_reason(w: dict, clicking: bool = False) -> Optional[str]:
+    if w.get("action") and not clicking:
+        return "action (clicked, not set; --click clicks it)"
+    if not w.get("supported", True):
+        return "not supported"
+    if w.get("disabled"):
+        return "disabled"
+    return None
+
+
+def _check_click(fresh: Callable[[], Engine], ident: str) -> tuple[str, Optional[str]]:
+    """Click one button in a session of its own and report whether that made the app fail (#273).
+    A fresh session per click means one button's effect (a wizard step, a cleared form) can't
+    change what the next one starts from, and a form submit sends the fields' reported values."""
+    eng = fresh()
+    before = eng.read_output().get("exception")
+    try:
+        eng.click(ident)
+    except Exception as e:
+        return "fail", f"the click was refused: {e}"
+    after = eng.read_output().get("exception")
+    if after and after != before:
+        return "fail", f"clicking made the app raise: {after}"
+    return "pass", None
+
+
+def check_app(eng: Engine, fresh: Optional[Callable[[], Engine]] = None) -> list[dict]:
+    """Write each settable widget's advertised value back to it and read the result (#260).
+
+    The contract an agent relies on is that the ``value`` a widget reports can be sent to
+    ``set_widget`` unchanged. A widget fails when that write raises, when it makes the app raise
+    an exception it didn't have before, or when the value read back differs from what was
+    advertised. Each widget is re-read just before its write, so the value sent is the one an
+    agent would see at that moment; writing a widget's own value changes nothing (no on_change
+    fires), and a failed write is rolled back by the runtime, so one widget can't skew the next.
+    Buttons aren't clicked unless ``fresh`` is given (``check --click``): each is then clicked in
+    a new session from ``fresh()``, since a click can have real side effects."""
+    results = []
+    for w0 in eng.list_widgets()["widgets"]:
+        ident, kind = w0["identifier"], w0["kind"]
+        row = {"identifier": ident, "kind": kind}
+        skip = _skip_reason(w0, clicking=fresh is not None)
+        if skip:
+            results.append({**row, "status": "skip", "detail": skip})
+            continue
+        if w0.get("action"):
+            status, detail = _check_click(fresh, ident)
+            results.append({**row, "status": status, "detail": detail})
+            continue
+        current = next((w for w in eng.list_widgets()["widgets"]
+                        if w["identifier"] == ident and w["kind"] == kind), None)
+        if current is None:
+            results.append({**row, "status": "fail",
+                            "detail": "disappeared after an earlier widget was written back"})
+            continue
+        advertised = current.get("value")
+        before = eng.read_output().get("exception")
+        try:
+            eng.set_widget(ident, advertised)
+        except Exception as e:
+            results.append({**row, "status": "fail",
+                            "detail": f"rejected the value it reports: {e}"})
+            continue
+        after = eng.read_output().get("exception")
+        if after and after != before:
+            results.append({**row, "status": "fail",
+                            "detail": f"writing back {advertised!r} made the app raise: {after}"})
+            continue
+        back = next((w for w in eng.list_widgets()["widgets"]
+                     if w["identifier"] == ident and w["kind"] == kind), None)
+        if back is None:
+            results.append({**row, "status": "fail",
+                            "detail": f"the widget disappeared after writing back {advertised!r}"})
+        elif _comparable(back.get("value")) != _comparable(advertised):
+            results.append({**row, "status": "fail",
+                            "detail": f"wrote {advertised!r}, read back {back.get('value')!r}"})
+        else:
+            results.append({**row, "status": "pass", "detail": None})
+    return results
+
+
+NOT_AN_OPTION = "__not_an_option__"
+
+
+def _num(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _finite(x: Any) -> bool:
+    # number_input with no bounds advertises +/-1.8e308; there's no "below" that to probe.
+    return _num(x) and abs(x) < 1e300
+
+
+def _clock(text: str) -> Optional[int]:
+    """'09:30' / '09:30:15' -> seconds since midnight, or None."""
+    try:
+        parts = [int(p) for p in text.split(":")]
+    except (AttributeError, ValueError):
+        return None
+    if len(parts) not in (2, 3):
+        return None
+    h, m, sec = (parts + [0])[:3]
+    return h * 3600 + m * 60 + sec
+
+
+def adversarial_values(w: dict) -> list[tuple[Any, str]]:
+    """Values outside a widget's domain, each with what makes it invalid (#279).
+
+    They are derived only from what the widget advertises (its ``value``, ``schema`` and
+    ``constraints``), never from the write path being tested, so a value the write accepts is a
+    hole in what the agent was promised. A widget that advertises nothing to violate (a plain
+    text_input: ``max_chars`` isn't advertised, #97) gets no values and is skipped."""
+    kind, v = w["kind"], w.get("value")
+    c = w.get("constraints") or {}
+    schema = ((w.get("schema") or {}).get("properties") or {}).get("value") or {}
+    lo, hi, step = c.get("min"), c.get("max"), c.get("step")
+    pair = isinstance(v, list) and len(v) == 2
+    out: list[tuple[Any, str]] = []
+    if pair and v[0] != v[1] and kind in ("slider", "select_slider", "date_input"):
+        out.append(([v[1], v[0]], "an inverted range"))
+    if kind in ("checkbox", "toggle"):
+        out += [(2, "not a boolean"), ("maybe", "not a boolean")]
+    elif kind == "color_picker":
+        out.append(("red", "not a #RGB/#RRGGBB color"))
+    elif isinstance(c.get("options"), list) and c["options"]:
+        opts = c["options"]
+        if schema.get("type") == "array" and not pair:
+            out += [([opts[0], opts[0]], "a duplicate member"),
+                    ([NOT_AN_OPTION], "not one of the advertised options")]
+        elif pair:
+            out.append(([opts[0], NOT_AN_OPTION], "not one of the advertised options"))
+        else:
+            out.append((NOT_AN_OPTION, "not one of the advertised options"))
+    elif kind in ("slider", "number_input", "feedback") and (_num(v) or v is None):
+        by = step if _num(step) and step > 0 else 1
+        if _finite(lo):
+            out.append((lo - by, "below the minimum"))
+        if _finite(hi):
+            out.append((hi + by, "above the maximum"))
+        if c.get("integer"):
+            out.append(((lo if _finite(lo) else 0) + 0.5, "not an integer"))
+        # Only a slider's grid is out of reach for a human, who can only drag between its stops.
+        # A number_input commits whatever is typed into it (Streamlit's frontend sends the parsed
+        # text, not snapped to step; step only drives the +/- buttons), so 0.25 in a step=0.5 box
+        # is a value a human can enter, and probing it was a false failure (#281).
+        if (kind == "slider" and _finite(lo) and _num(step) and step > 0
+                and (not c.get("integer") or step >= 2)):
+            off = lo + (1 if c.get("integer") else step / 2)
+            if not _finite(hi) or off < hi:
+                out.append((off, "off the step grid"))
+        out.append(("x", "not a number"))
+    elif kind == "slider" and pair and all(_num(x) for x in v) and _finite(lo):
+        out.append(([lo - (step if _num(step) and step > 0 else 1), v[1]], "below the minimum"))
+    elif kind == "date_input" and isinstance(v, str):
+        import datetime as _dt
+        for bound, delta, why in ((lo, -1, "before the minimum"), (hi, 1, "after the maximum")):
+            try:
+                day = _dt.date.fromisoformat(bound) + _dt.timedelta(days=delta)
+            except (TypeError, ValueError):
+                continue
+            out.append((day.isoformat(), why))
+        out.append(("not a date", "not a date"))
+    elif kind == "time_input" and isinstance(v, str):
+        now = _clock(v)
+        if now is not None and _num(step) and step >= 2:
+            t = (now + int(step) // 2) % 86400
+            out.append((f"{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}", "off the step grid"))
+        out.append(("25:61", "not a time"))
+    elif kind in ("text_input", "text_area") and _num(schema.get("maxLength")):
+        out.append(("x" * (int(schema["maxLength"]) + 1), "longer than maxLength"))
+    return out
+
+
+def adversarial_check(eng: Any, fresh: Callable[[], Any]) -> list[dict]:
+    """Send each widget the out-of-domain values from ``adversarial_values`` and report the ones
+    it accepts (#279). Each widget starts from a fresh session, and so does the probe after an
+    accepted one, since an accepted write leaves an impossible value behind; a rejected write is
+    rolled back by the runtime. Buttons aren't probed."""
+    rows = []
+    for w in eng.list_widgets()["widgets"]:
+        if w.get("action"):
+            continue
+        ident, kind = w["identifier"], w["kind"]
+        row = {"identifier": ident, "kind": kind}
+        skip = _skip_reason(w, clicking=True)
+        values = [] if skip else adversarial_values(w)
+        if not values:
+            rows.append({**row, "status": "skip",
+                         "detail": skip or "advertises no constraint to violate", "probes": []})
+            continue
+        probes, session = [], None
+        for value, why in values:
+            session = session or fresh()
+            before = session.read_output().get("exception")
+            try:
+                session.set_widget(ident, value)
+            except Exception as e:
+                probes.append({"value": value, "why": why, "outcome": "rejected",
+                               "detail": str(e)})
+                continue
+            after = session.read_output().get("exception")
+            back = next((x.get("value") for x in session.list_widgets()["widgets"]
+                         if x["identifier"] == ident and x["kind"] == kind), None)
+            session = None  # don't let the impossible value leak into the next probe
+            raised = after and after != before
+            if (why == "an inverted range" and not raised
+                    and _comparable(back) == _comparable(value[::-1])):
+                # Put back in order, as a human's crossed handles would be: a value a human can
+                # produce, not the impossible state #101 is about.
+                probes.append({"value": value, "why": why, "outcome": "normalized",
+                               "detail": f"stored {back!r}"})
+                continue
+            detail = f"stored {back!r}"
+            if raised:
+                detail += f", and the app raised: {after}"
+            probes.append({"value": value, "why": why, "outcome": "accepted", "detail": detail})
+        accepted = [p for p in probes if p["outcome"] == "accepted"]
+        if accepted:
+            detail = "; ".join(f"accepted {p['value']!r} ({p['why']}), {p['detail']}"
+                               for p in accepted)
+            rows.append({**row, "status": "fail", "detail": detail, "probes": probes})
+        else:
+            n = sum(p["outcome"] == "rejected" for p in probes)
+            parts = [f"rejected {n} out-of-domain value" + ("s" if n != 1 else "")] if n else []
+            if n < len(probes):
+                parts.append("put the inverted range back in order")
+            detail = ", ".join(parts)
+            rows.append({**row, "status": "pass", "detail": detail, "probes": probes})
+    return rows
+
+
+def _required_params(func: Callable) -> list[str]:
+    """The parameters a call has to supply, which ``check`` has no value for."""
+    import inspect
+    try:
+        params = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return []
+    return [p.name for p in params if p.default is inspect.Parameter.empty
+            and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+
+
+def check_tools(eng: Any, writes: bool) -> list[dict]:
+    """Call each ``@mcp_tool`` with no arguments and fail it if the call raises (#287).
+
+    A read-only tool is called by default: its author declared it changes nothing. A write tool
+    runs the app's own code, side effects included, so it's called only when ``writes`` is set
+    (``check --click``, which already opts in to running the app's handlers). A tool with a
+    required parameter is skipped, since check would have to invent its value. Over MCP (``eng``
+    is an McpEngine) the call goes through the server, so FastMCP's serialization and its check of
+    the result against the tool's output schema apply too."""
+    import asyncio
+    import inspect
+
+    rows = []
+    for spec in registered_semantic_tools():
+        row = {"name": spec.name, "read_only": spec.read_only}
+        required = _required_params(spec.func)
+        if required:
+            rows.append({**row, "status": "skip", "detail": "takes required argument(s) "
+                         f"{', '.join(required)}, which check can't invent"})
+            continue
+        if not spec.read_only and not writes:
+            rows.append({**row, "status": "skip",
+                         "detail": "write tool (not declared read_only; --click calls it)"})
+            continue
+        try:
+            if isinstance(eng, McpEngine):
+                eng.call_tool(spec.name, {})
+            else:
+                result = spec.func()
+                if inspect.isawaitable(result):  # an async tool raises only when awaited
+                    asyncio.run(result)
+        except Exception as e:
+            first = (str(e).strip().splitlines() or [""])[0]  # a schema error runs to many lines
+            rows.append({**row, "status": "fail", "detail": f"raised {type(e).__name__}: {first}"})
+            continue
+        rows.append({**row, "status": "pass", "detail": None})
+    return rows
+
+
+CORE_TOOLS = ("list_widgets", "get_layout", "set_widget", "click", "read_output", "get_state")
+
+
+class McpEngine:
+    """The Engine calls ``check_app`` makes, sent over the MCP protocol instead (#275).
+
+    It connects FastMCP's in-memory ``Client`` to a server built the way ``serve`` builds it, so
+    each call goes through JSON-RPC, FastMCP's argument validation and its result serialization:
+    the path a real agent's calls take, which the Engine-based commands never touch. No
+    subprocess, no port. The client lives on an event loop in a background thread so that
+    ``check_app`` can stay synchronous; each instance is one MCP session.
+    """
+
+    def __init__(self, server: Any):
+        import asyncio
+        import concurrent.futures
+        import threading
+
+        from fastmcp import Client
+
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self._thread.start()
+        ready: concurrent.futures.Future = concurrent.futures.Future()
+        self._stop: Any = None
+
+        async def hold() -> None:
+            self._stop = asyncio.Event()
+            try:
+                async with Client(server) as client:
+                    ready.set_result(client)
+                    await self._stop.wait()
+            except BaseException as e:
+                if not ready.done():
+                    ready.set_exception(e)
+                raise
+
+        self._held = asyncio.run_coroutine_threadsafe(hold(), self._loop)
+        try:
+            self.client = ready.result()
+        except BaseException:
+            self._shutdown()
+            raise
+
+    def run(self, coro: Any) -> Any:
+        import asyncio
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
+
+    def call(self, tool: str, arguments: Optional[dict] = None) -> dict:
+        """Call a tool and return its result as the client received it. A tool error raises."""
+        result = self.run(self.client.call_tool(tool, arguments or {}))
+        if result.structured_content is not None:
+            return result.structured_content
+        return json.loads(result.content[0].text) if result.content else {}
+
+    def list_widgets(self) -> dict:
+        return self.call("list_widgets")
+
+    def read_output(self) -> dict:
+        return self.call("read_output")
+
+    def set_widget(self, identifier: str, value: Any) -> dict:
+        return self.call("set_widget", {"identifier": identifier, "value": value})
+
+    def click(self, identifier: str) -> dict:
+        return self.call("click", {"identifier": identifier})
+
+    def get_state(self) -> dict:
+        return self.call("get_state")
+
+    def call_tool(self, name: str, arguments: Optional[dict] = None) -> Any:
+        """Call an ``@mcp_tool`` and return its result as the agent receives it (#277): FastMCP's
+        structured result, unwrapped from the ``{"result": ...}`` envelope it puts around a
+        non-object return, or else the text content (parsed when it's JSON)."""
+        tool = next((t for t in self.run(self.client.list_tools()) if t.name == name), None)
+        result = self.run(self.client.call_tool(name, arguments or {}))
+        sc = result.structured_content
+        if sc is not None:
+            wrapped = bool((getattr(tool, "outputSchema", None) or {}).get("x-fastmcp-wrap-result"))
+            return sc.get("result") if wrapped else sc
+        texts = [c.text for c in result.content if getattr(c, "text", None) is not None]
+        if not texts:
+            return None
+        text = "".join(texts)
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
+
+    def close(self) -> None:
+        if self._stop is not None:
+            self._loop.call_soon_threadsafe(self._stop.set)
+            try:
+                self._held.result(timeout=10)
+            except Exception:
+                pass
+        self._shutdown()
+
+    def _shutdown(self) -> None:
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=10)
+
+
+def _mcp_server(app: str, user: Optional[dict], context: Optional[dict],
+                guard: Optional[Guardrails] = None) -> Any:
+    """The server ``serve`` would build for this app, for ``check --mcp`` and ``call --mcp``."""
+    from .server import _load_app_semantic_tools, build_server
+
+    _load_app_semantic_tools(app, user, context)
+    try:
+        return build_server(app, guard=guard, user=user, context=context)
+    except Exception as e:
+        raise RuntimeError(f"couldn't build the MCP server, so serve would fail the same "
+                           f"way: {e}") from e
+
+
+def check_protocol(eng: McpEngine) -> list[dict]:
+    """Check the MCP handshake: the server identifies itself as this streamlit-mcp version,
+    and ``list_tools`` advertises the core tools plus every ``@mcp_tool`` the app defines, a
+    read-only one with ``readOnlyHint`` (#275)."""
+    from . import __version__
+
+    rows = []
+    info = eng.client.initialize_result.serverInfo
+    got = f"{info.name} {info.version}"
+    ok = info.name == "streamlit-mcp" and info.version == __version__
+    rows.append({"check": "initialize", "status": "pass" if ok else "fail",
+                 "detail": got if ok else f"server says {got}, expected streamlit-mcp "
+                                          f"{__version__}"})
+    tools = {t.name: t for t in eng.run(eng.client.list_tools())}
+    expected = list(CORE_TOOLS) + [s.name for s in registered_semantic_tools()]
+    problems = [f"{name} is not advertised" for name in expected if name not in tools]
+    for spec in registered_semantic_tools():
+        ann = getattr(tools.get(spec.name), "annotations", None)
+        if spec.read_only and spec.name in tools and not getattr(ann, "readOnlyHint", None):
+            problems.append(f"{spec.name} is read-only but not marked readOnlyHint")
+    rows.append({"check": "list_tools", "status": "fail" if problems else "pass",
+                 "detail": "; ".join(problems) if problems else f"{len(tools)} tools"})
+    return rows
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    opened: list[McpEngine] = []
+    protocol: list[dict] = []
+    quieted = logging.getLogger("fastmcp")
+    saved_level = quieted.level
+    try:
+        user, context = parse_user(args.user), parse_context(args.context)
+        if args.mcp:
+            # A refused write is a result here, not a server fault: keep FastMCP from printing
+            # a traceback for each one.
+            quieted.setLevel(logging.CRITICAL)
+            server = _mcp_server(args.app, user, context)
+
+            def fresh() -> Any:
+                eng = McpEngine(server)  # a new connection is a new session
+                opened.append(eng)
+                return eng
+        else:
+            def fresh() -> Any:
+                rt = AppTestRuntime(args.app, user=user, context=context)
+                rt.run()
+                return Engine(rt, app_path=args.app)  # no guardrails: the check has to write
+
+        eng = fresh()
+        if args.mcp:
+            protocol = check_protocol(eng)
+        exception = eng.read_output().get("exception")
+        results = check_app(eng, fresh if args.click else None)
+        adversarial = adversarial_check(eng, fresh) if args.adversarial else []
+        tools = check_tools(eng, writes=args.click)
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    finally:
+        for e in opened:
+            e.close()
+        quieted.setLevel(saved_level)
+    failed = [r for r in results if r["status"] == "fail"]
+    checked = [r for r in results if r["status"] != "skip"]
+    protocol_failed = any(r["status"] == "fail" for r in protocol)
+    adv_failed = [r for r in adversarial if r["status"] == "fail"]
+    adv_probed = [r for r in adversarial if r["status"] != "skip"]
+    tools_failed = [r for r in tools if r["status"] == "fail"]
+    tools_called = [r for r in tools if r["status"] != "skip"]
+    via = " over MCP" if args.mcp else ""
+    if args.json:
+        out = {"results": results, "checked": len(checked), "failed": len(failed),
+               "exception": exception}
+        if args.mcp:
+            out["protocol"] = protocol
+        if args.adversarial:
+            out["adversarial"] = adversarial
+        out["tools"] = tools
+        print(json.dumps(out, indent=2, default=str))
+    else:
+        for r in protocol:
+            line = f"  {'protocol':<13} {r['check']:<14} {r['status'].upper()}"
+            if r["detail"]:
+                line += f"  {r['detail']}"
+            print(line)
+        for r in results:
+            if r["status"] == "skip" and not args.all:
+                continue
+            line = f"  {r['kind']:<13} {r['identifier']:<14} {r['status'].upper()}"
+            if r["detail"]:
+                line += f"  {r['detail']}"
+            print(line)
+        for r in tools:
+            if r["status"] == "skip" and not args.all:
+                continue
+            line = f"  {'mcp_tool':<13} {r['name']:<14} {r['status'].upper()}"
+            if r["detail"]:
+                line += f"  {r['detail']}"
+            print(line)
+        if exception:
+            print(f"  exception: {exception}")
+        if failed:
+            print(f"{len(failed)} of {len(checked)} checked widgets failed{via}." if args.click
+                  else f"{len(failed)} of {len(checked)} settable widgets can't be written back "
+                  f"with the value they report{via}.")
+        elif args.click:
+            print(f"All {len(checked)} checked widgets pass{via}, buttons included.")
+        else:
+            print(f"All {len(checked)} settable widgets accept the value they report{via}.")
+        if tools_failed:
+            print(f"{len(tools_failed)} of {len(tools_called)} called @mcp_tool tools "
+                  f"raised{via}.")
+        elif tools_called:
+            print(f"All {len(tools_called)} called @mcp_tool tools return without error{via}.")
+        if protocol_failed:
+            print("The MCP handshake check failed.")
+        if args.adversarial:
+            print("Out-of-domain values (--adversarial):")
+            for r in adversarial:
+                if r["status"] == "skip" and not args.all:
+                    continue
+                print(f"  {r['kind']:<13} {r['identifier']:<14} {r['status'].upper()}  "
+                      f"{r['detail']}")
+            if adv_failed:
+                print(f"{len(adv_failed)} of {len(adv_probed)} probed widgets accepted a value "
+                      f"outside what they advertise{via}.")
+            else:
+                print(f"All {len(adv_probed)} probed widgets reject every out-of-domain "
+                      f"value{via}.")
+    return 1 if failed or exception or protocol_failed or adv_failed or tools_failed else 0
+
+
 # --------------------------------------------------------------------- parser
-def _add_guard_flags(p: argparse.ArgumentParser, *, bearer: bool) -> None:
+def _version_string() -> str:
+    from .server import version_string
+    return version_string()
+
+
+def _add_guard_flags(p: argparse.ArgumentParser, *, bearer: bool,
+                     token_sources: bool = False) -> None:
     p.add_argument("--read-only", dest="read_only", action="store_true",
                    help="block state-changing actions")
     p.add_argument("--allow", action="append",
                    help="allow-list a widget identifier (repeatable)")
+    p.add_argument("--redact", action="append", metavar="KEY",
+                   help="scrub this session_state key from every read (repeatable; e.g. a token "
+                        "the app stores after login). Filters state only: a value the app "
+                        "renders into an output is still returned")
     if bearer:
         p.add_argument("--bearer-token", dest="bearer_token",
                        help="require this bearer token on HTTP/SSE (enforced — 401 if the "
                             "Authorization header is missing or wrong; lets you bind a "
                             "non-loopback host)")
+    if token_sources:  # keep the token out of argv, where ps and shell history see it (#253)
+        p.add_argument("--bearer-token-env", dest="bearer_token_env", metavar="VAR",
+                       help="read the bearer token from this environment variable instead")
+        p.add_argument("--bearer-token-file", dest="bearer_token_file", metavar="PATH",
+                       help="read the bearer token from the first line of this file instead "
+                            "(e.g. a mounted secret)")
+
+
+def _add_user_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--user", action="append", metavar="KEY=VALUE",
+                   help="what the app reads as st.user (repeatable), e.g. --user "
+                        "is_logged_in=true --user email=alice@example.com. Replaces AppTest's "
+                        "default test user; true/false/null and JSON objects are parsed, "
+                        "anything else is a string")
+    p.add_argument("--context", action="append", metavar="KEY=VALUE",
+                   help="what the app reads as st.context (repeatable), e.g. --context "
+                        "locale=fr-FR --context timezone=Europe/Paris. Keys: "
+                        + ", ".join(sorted(CONTEXT_FIELDS)) + " (headers and cookies can't be set)")
+
+
+class _AppendWidgetAction(argparse.Action):
+    """Collect different call flags in the order argparse encounters them."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        actions = getattr(namespace, self.dest, None)
+        if actions is None:
+            actions = []
+            setattr(namespace, self.dest, actions)
+        actions.append((option_string, values))
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="streamlit-mcp",
                                      description="Serve a Streamlit app as an MCP server.")
-    parser.add_argument("--version", action="version",
-                        version=f"streamlit-mcp {__version__}")
+    parser.add_argument("--version", action="version", version=_version_string())
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_serve = sub.add_parser("serve", help="serve an app over MCP")
@@ -299,8 +1103,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--transport", choices=["stdio", "http", "sse"], default="stdio")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000)
-    _add_guard_flags(p_serve, bearer=True)
+    p_serve.add_argument("--session-ttl", dest="session_ttl", type=float, default=None,
+                         metavar="SECONDS",
+                         help="discard a client session idle for this long (HTTP/SSE; default: "
+                              "never). The client's next call starts a fresh app session")
+    p_serve.add_argument("--max-sessions", dest="max_sessions", type=int, default=None,
+                         metavar="N",
+                         help="keep at most N client sessions, discarding the least recently "
+                              "used (default: unlimited)")
+    _add_guard_flags(p_serve, bearer=True, token_sources=True)
+    _add_user_flag(p_serve)
     p_serve.set_defaults(func=cmd_serve)
+
+    p_config = sub.add_parser(
+        "config", help="print MCP client config for an app (its path made absolute)")
+    p_config.add_argument("app")
+    p_config.add_argument("--client", choices=["generic", "claude-desktop", "cursor", "claude-code",
+                                                    "vscode"],
+                          default="generic",
+                          help="claude-code prints a `claude mcp add` command; vscode prints a "
+                               ".vscode/mcp.json `servers` block; the others print an "
+                               "mcpServers JSON block (default: generic)")
+    p_config.add_argument("--name", default="streamlit-mcp", help="server name in the client")
+    p_config.add_argument("--transport", choices=["stdio", "http", "sse"], default="stdio")
+    p_config.add_argument("--host", default="127.0.0.1")
+    p_config.add_argument("--port", type=int, default=8000)
+    _add_guard_flags(p_config, bearer=True)
+    _add_user_flag(p_config)
+    p_config.set_defaults(func=cmd_config)
 
     p_inspect = sub.add_parser("inspect", help="print the app's widgets")
     p_inspect.add_argument("app")
@@ -309,22 +1139,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_inspect.add_argument("--strict", action="store_true",
                            help="exit non-zero if the served app raised an uncaught exception")
     _add_guard_flags(p_inspect, bearer=False)
+    _add_user_flag(p_inspect)
     p_inspect.set_defaults(func=cmd_inspect)
 
     p_call = sub.add_parser("call", help="drive the app (same engine agents use)")
     p_call.add_argument("app")
-    p_call.add_argument("--set", action="append", help="identifier=value (repeatable)")
-    p_call.add_argument("--click", action="append", help="button identifier (repeatable)")
+    p_call.add_argument("--set", dest="widget_actions", action=_AppendWidgetAction,
+                        metavar="IDENTIFIER=VALUE", help="set a widget (repeatable, in flag order)")
+    p_call.add_argument("--click", dest="widget_actions", action=_AppendWidgetAction,
+                        metavar="IDENTIFIER", help="click a button (repeatable, in flag order)")
     p_call.add_argument("--tool", help="invoke a @mcp_tool semantic tool by name")
     p_call.add_argument("--arg", action="append",
                         help="key=value argument for --tool (repeatable)")
     p_call.add_argument("--read", action="store_true", help="print rendered output (default)")
-    p_call.add_argument("--state", action="store_true", help="print session_state instead")
+    p_call.add_argument("--state", action="store_true", help="print session_state instead (with --read, print both)")
     p_call.add_argument("--json", action="store_true")
     p_call.add_argument("--strict", action="store_true",
                         help="exit non-zero if the served app raised an uncaught exception")
+    p_call.add_argument("--mcp", action="store_true",
+                        help="run the sequence over the MCP protocol, through an in-memory client "
+                             "connected to the server serve builds, and print what the agent "
+                             "receives")
     _add_guard_flags(p_call, bearer=False)
+    _add_user_flag(p_call)
     p_call.set_defaults(func=cmd_call)
+
+    p_check = sub.add_parser(
+        "check", help="write each widget's reported value back to it; exit 1 if any fails")
+    p_check.add_argument("app")
+    p_check.add_argument("--json", action="store_true")
+    p_check.add_argument("--all", action="store_true",
+                         help="also list the widgets it skips (buttons, disabled widgets)")
+    p_check.add_argument("--click", action="store_true",
+                         help="also click each button and form submit, each in a fresh session, "
+                              "and fail if that makes the app raise; and call each write "
+                              "@mcp_tool (read-only ones are always called). Clicks and write "
+                              "tools run the app's handlers, side effects included")
+    p_check.add_argument("--adversarial", action="store_true",
+                         help="also send each widget values outside what it advertises (off the "
+                              "step grid, out of range, an unknown option, a duplicate member, "
+                              "an inverted range...), each widget in a fresh session, and fail "
+                              "it if one is accepted. An accepted value fires the widget's "
+                              "on_change, side effects included")
+    p_check.add_argument("--mcp", action="store_true",
+                         help="run the check over the MCP protocol, through an in-memory client "
+                              "connected to the server serve builds, and check the handshake")
+    _add_user_flag(p_check)
+    p_check.set_defaults(func=cmd_check)
 
     return parser
 

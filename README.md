@@ -17,6 +17,14 @@ streamlit-mcp serve app.py --transport http --port 8000
 # drive it yourself from the terminal (same engine the agent uses)
 streamlit-mcp inspect app.py
 streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
+# preflight: can an agent set every widget to the value it reports? (exit 1 if not)
+streamlit-mcp check app.py
+# the same check through a real MCP client, handshake included
+streamlit-mcp check app.py --mcp
+# an app behind st.login: present a logged-in user
+streamlit-mcp serve app.py --user is_logged_in=true --user email=alice@example.com
+# an app that varies by locale or timezone: present a browser's context
+streamlit-mcp serve app.py --context locale=fr-FR --context timezone=Europe/Paris
 ```
 
 Streamlit has no callback graph — it reruns the whole script per interaction — so
@@ -66,6 +74,24 @@ by opting in with one `with` block (`from streamlit_mcp.live import live`). See 
 claude mcp add streamlit-mcp -- uvx streamlit-mcp serve /absolute/path/to/your/app.py
 ```
 
+**VS Code** uses a different schema in `.vscode/mcp.json`: a `servers` key and an explicit `type`.
+
+```json
+{
+  "servers": {
+    "streamlit-mcp": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["streamlit-mcp", "serve", "/absolute/path/to/your/app.py"]
+    }
+  }
+}
+```
+
+The app path must be absolute, because the client starts the server from its own directory.
+`streamlit-mcp config app.py` prints the block above with the path filled in
+(`--client claude-code` prints the `claude mcp add` line, `--client vscode` the VS Code block).
+
 `uvx` runs the published package with no prior install. stdio (the default) is the right
 transport for local clients.
 
@@ -73,24 +99,42 @@ transport for local clients.
 
 | Tool | What it does |
 |---|---|
-| `list_widgets` / `get_layout` | introspect widgets (kind, label, value, constraints) |
+| `list_widgets` / `get_layout` | introspect widgets (kind, label, value, constraints, whether it's `disabled`) |
 | `set_widget(identifier, value)` | set a widget and rerun |
 | `click(identifier)` | click a button and rerun |
 | `read_output()` | the rendered element tree, agent-readable |
 | `get_state()` | the app's `session_state` |
 
+MCP `set_widget` and `click` include an `introduced_exception` boolean. It is true
+only when the app had no reported exception before the action and reports one
+after it. The response still includes the rendered output and exception, so the
+client can inspect the app after the failure.
+
 Supported widgets: text_input, number_input, text_area, slider, select_slider, selectbox,
 multiselect, checkbox, toggle, radio, button, date_input, time_input, color_picker, pills,
-segmented_control, feedback — including
+segmented_control, feedback, data_editor — including
 their two-handle **range** forms (`st.slider("Price", 0, 100, (20, 80))`,
 `st.date_input("Dates", (start, end))`), which advertise a 2-element array schema and take
 `[low, high]`. An `st.form` is driven the way a human drives it: set the fields, then click the
-form's submit button.
+form's submit button. As in a browser, the fields are held until Submit sends them together.
+Each field and submit button reports the `form` it belongs to, so in an app with several forms
+an agent clicks the submit whose `form` matches the fields it set. A form built with
+`clear_on_submit=True` reads as cleared after its submit, as in a browser.
+
+An `st.data_editor` reports the app's original `rows`, the `edits` applied so far, and the `table`
+as the grid shows it (the rows with the edits applied), and takes
+`{"edit": {"0": {"qty": 5}}, "add": [{"qty": 1}], "delete": [1]}` (row numbers are positions in the
+app's data; edits accumulate; `null` resets it). A cell value that doesn't fit its column's type
+is rejected, as in a browser (a date, datetime or time cell takes an ISO string), and so is one
+outside a `SelectboxColumn`'s options or a
+`NumberColumn`'s bounds. A disabled editor, or a disabled column, can't be edited. `table` is the
+grid's own state; what the app does with the edited frame, read from what the app renders.
 
 Input widgets streamlit-mcp can't drive (file_uploader, camera_input, audio_input, chat_input,
-data_editor, …) are reported explicitly on every surface (text `--layout`,
-`--json`, MCP `get_layout`), never silently dropped — wherever they're placed, including
-`st.sidebar.file_uploader(...)` and inside columns, tabs and containers.
+…) appear in the `unsupported` section from `streamlit-mcp inspect app.py --layout`, or in the
+`unsupported` field from `streamlit-mcp inspect app.py --layout --json` and MCP `get_layout`.
+Plain `inspect`, `inspect --json`, MCP `list_widgets`, and MCP `read_output` do not list these
+widgets. The layout views find them in the sidebar as well as inside columns, tabs and containers.
 
 ## Custom semantic tools
 
@@ -112,7 +156,8 @@ st.text_input("Name")
 `streamlit-mcp serve app.py` loads the app and exposes `reset_all` over MCP alongside the widget
 tools. The decorated function is called directly (it isn't a widget), so keep it self-contained.
 It's reachable from the CLI too (human ↔ agent parity): `streamlit-mcp inspect app.py` lists it and
-`streamlit-mcp call app.py --tool reset_all` invokes it.
+`streamlit-mcp call app.py --tool reset_all` invokes it. `--read-only` blocks semantic tools unless
+you declare one `@mcp_tool(read_only=True)`.
 
 ## Human ↔ agent parity
 
@@ -126,23 +171,39 @@ non-zero on an app exception (for CI/scripts).
 
 - **`app_path` is executed as trusted code** in the server process (that's how AppTest
   runs it). Only serve apps you trust.
-- **`get_state` / `read_output` expose the app's `session_state`** to the caller — do not
-  put secrets there.
+- **`get_state` / `read_output` expose the app's `session_state`** to the caller. If the app
+  keeps something sensitive there (a token stored after login, say), pass `--redact <key>` to
+  scrub it from `session_state` on every read. It filters state, not rendered output: if the
+  app itself displays the value (`st.write(st.session_state["token"])`), that text is still
+  returned in `outputs`. See [docs/security.md](docs/security.md).
 - **HTTP/SSE bearer auth is enforced.** Pass `--bearer-token <T>` and every HTTP/SSE request
   must send `Authorization: Bearer <T>` — a missing or wrong token gets `401` before any tool
   runs. A non-loopback host is allowed **only** with a token set; without one, `serve` binds
   `127.0.0.1` only and refuses a non-loopback host (fail closed). stdio is local and
-  unauthenticated.
+  unauthenticated. To keep the token out of the process list and shell history, pass
+  `--bearer-token-env VAR` or `--bearer-token-file PATH` instead. `GET /health` (or `/healthz`) answers `200 {"status": "ok", "server":
+  "streamlit-mcp"}` without a token, for a liveness probe. It names the server, as `initialize`
+  does, but nothing a token guards: no app path, state, outputs or versions.
+- **`serve` reports what it's enforcing.** On startup it prints a short block to stderr (stdout
+  stays the JSON-RPC channel): the app, the transport with its connect and `/health` URLs, whether
+  a bearer token is required, and the active guardrails. A `--bearer-token` passed with stdio is
+  called out as having no effect. The token itself is never printed.
 
 ## Known limitations
 
-- **Sessions are not disposed.** Per-client isolation works, but there is no session-close
-  hook, so a long-running HTTP server accumulates one runtime per client. stdio and
-  single-client use are unaffected.
-- **No concurrency locking.** Concurrent requests sharing one session are not serialized, and
-  `AppTest` is not known to be re-entrant — use one in-flight request per session for now.
-- **Output capture** covers headings / markdown / caption / text; `st.write`, `st.error`, and
-  similar are a planned coverage expansion.
+- **Sessions.** Calls on one client session are serialized, so a second call waits for the first
+  rather than interleaving its rerun; different sessions run in parallel. A long-running HTTP/SSE
+  server keeps every client's session until restarted unless you bound it:
+  `serve --session-ttl 600` discards a session idle for 10 minutes, and `--max-sessions 50`
+  discards the least recently used beyond 50. A discarded client's next call starts a fresh app
+  session (its widget values and `session_state` are gone). stdio is a single session either way.
+- **Output capture** covers prose (`st.title`/`header`/`markdown`/`write`/`text`/…), status
+  (`st.success`/`error`/`warning`/`info`/`toast`) and data (`st.metric` — with its delta's
+  good/bad colour — `code`, `json`, `dataframe`, `table`) and charts that carry their own data
+  (`st.line_chart`/`bar_chart`/`area_chart`/`scatter_chart`, `altair_chart`, `vega_lite_chart`)
+  as kind `chart`, with a one-line summary and the plotted records in `data` (up to 200 points).
+  `st.plotly_chart` is a `chart` too, for its scatter, line and bar traces. Pyplot, maps, images
+  and media are not captured.
 
 ## License
 

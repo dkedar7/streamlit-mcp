@@ -201,15 +201,69 @@ def test_multi_select_is_cleared_with_an_empty_list(bg):
     assert bg.snapshot().session_state["p2"] == []
 
 
-def test_clearing_a_selection_to_null_is_rejected_not_silently_ignored(bg):
-    """AppTest's set_value(None) is a silent no-op on a pills/segmented_control, so accepting null
-    would report success on a write that never happened. Rejected atomically, with a message that
-    says what is actually true rather than the placeholder story."""
+@pytest.mark.parametrize("kind", ["pills", "segmented_control"])
+def test_single_select_can_return_to_its_initial_null(kind):
+    """#137: an agent can send the advertised null back after making a selection."""
+    rt = AppTestRuntime(script=(
+        "import streamlit as st\n"
+        "def changed():\n"
+        "    st.session_state.changes = st.session_state.get('changes', 0) + 1\n"
+        f"st.{kind}('View', ['Day', 'Week', '[]'], key='view', on_change=changed)\n"
+    ))
+    rt.run()
+    initial = rt.snapshot().widgets[0].value
+    assert initial is None
+    rt.set_widget("view", "Week")
+    assert rt.snapshot().session_state["view"] == "Week"
+    rt.set_widget("view", initial)
+    snap = rt.snapshot()
+    assert snap.widgets[0].value is None
+    assert snap.session_state["view"] is None
+    assert snap.session_state["changes"] == 2
+
+
+def test_single_select_clear_in_a_form_waits_for_submit():
+    rt = AppTestRuntime(script=(
+        "import streamlit as st\n"
+        "with st.form('settings'):\n"
+        "    st.pills('Size', ['s', 'm'], default='s', format_func=str.upper, key='size')\n"
+        "    st.form_submit_button('Save')\n"
+    ))
+    rt.run()
+    rt.set_widget("size", None)
+    assert rt.snapshot().session_state["size"] == "s"
+    rt.click("Save")
+    assert rt.snapshot().session_state["size"] is None
+
+
+def test_single_select_clear_rolls_back_if_the_app_reselects():
     from streamlit_mcp.runtime import RuntimeError_
-    bg.set_widget("p1", "b")
-    with pytest.raises(RuntimeError_, match="no way to deselect"):
-        bg.set_widget("p1", None)
-    assert bg.snapshot().session_state["p1"] == "b"  # untouched
+    rt = AppTestRuntime(script=(
+        "import streamlit as st\n"
+        "def restore_default():\n"
+        "    if st.session_state.view is None:\n"
+        "        st.session_state.view = 'Day'\n"
+        "st.pills('View', ['Day', 'Week'], key='view', on_change=restore_default)\n"
+    ))
+    rt.run()
+    rt.set_widget("view", "Week")
+    with pytest.raises(RuntimeError_, match="cannot be set to null"):
+        rt.set_widget("view", None)
+    assert rt.snapshot().session_state["view"] == "Week"
+
+
+def test_required_single_select_cannot_be_cleared_after_selection():
+    from streamlit_mcp.runtime import RuntimeError_
+    rt = AppTestRuntime(script=(
+        "import streamlit as st\n"
+        "st.segmented_control('View', ['Day', 'Week'], required=True, key='view')\n"
+    ))
+    rt.run()
+    rt.set_widget("view", None)  # echo the initial value
+    rt.set_widget("view", "Week")
+    with pytest.raises(RuntimeError_, match="required"):
+        rt.set_widget("view", None)
+    assert rt.snapshot().session_state["view"] == "Week"
 
 
 def test_every_advertised_button_group_value_round_trips(bg):
@@ -281,7 +335,7 @@ def test_metric_keeps_its_label_and_delta():
     a dashboard of metrics as a column of anonymous numbers."""
     rt = AppTestRuntime(script=STATUS_APP)
     rt.run()
-    assert _outputs(rt)["metric"] == "Total: $4,210 (+8%)"
+    assert _outputs(rt)["metric"] == "Total: $4,210 (+8%, good)"
 
 
 def test_metric_without_a_delta_omits_the_parenthetical():
