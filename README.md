@@ -19,6 +19,8 @@ streamlit-mcp inspect app.py
 streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
 # preflight: can an agent set every widget to the value it reports? (exit 1 if not)
 streamlit-mcp check app.py
+# the same check through a real MCP client, handshake included
+streamlit-mcp check app.py --mcp
 # an app behind st.login: present a logged-in user
 streamlit-mcp serve app.py --user is_logged_in=true --user email=alice@example.com
 # an app that varies by locale or timezone: present a browser's context
@@ -148,7 +150,8 @@ st.text_input("Name")
 `streamlit-mcp serve app.py` loads the app and exposes `reset_all` over MCP alongside the widget
 tools. The decorated function is called directly (it isn't a widget), so keep it self-contained.
 It's reachable from the CLI too (human ↔ agent parity): `streamlit-mcp inspect app.py` lists it and
-`streamlit-mcp call app.py --tool reset_all` invokes it.
+`streamlit-mcp call app.py --tool reset_all` invokes it. `--read-only` blocks semantic tools unless
+you declare one `@mcp_tool(read_only=True)`.
 
 ## Human ↔ agent parity
 

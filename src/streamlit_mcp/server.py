@@ -248,7 +248,10 @@ def _register_semantic_tools(mcp, guard: Optional[Any] = None) -> None:
     except Exception:
         return
     for spec in registered_semantic_tools():
-        mcp.tool(_guarded_tool(spec, guard), name=spec.name, description=spec.description)
+        # readOnlyHint lets a client auto-approve the tools its author declared read-only (#268).
+        extra = {"annotations": {"readOnlyHint": True}} if spec.read_only else {}
+        mcp.tool(_guarded_tool(spec, guard), name=spec.name, description=spec.description,
+                 **extra)
 
 
 def _guarded_tool(spec, guard):
@@ -258,7 +261,7 @@ def _guarded_tool(spec, guard):
 
     @functools.wraps(spec.func)  # preserves the signature so FastMCP builds the right schema
     def wrapped(*args, **kwargs):
-        guard_semantic_tool(guard, spec.name)
+        guard_semantic_tool(guard, spec.name, read_only=spec.read_only)
         return spec.func(*args, **kwargs)
 
     return wrapped

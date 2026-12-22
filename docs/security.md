@@ -59,9 +59,12 @@ streamlit-mcp serve app.py --redact access_token --redact user_email
 ```
 
 They also cover **`@mcp_tool` semantic tools**, and fail closed: because streamlit-mcp can't know
-whether a given tool mutates, `--read-only` blocks *any* semantic tool, and `--allow` gates tool
-**names** too — `--allow reset_all` opts one specific tool back in. So `--read-only` really is a
-look-but-don't-touch surface, including the higher-level action layer.
+whether a given tool mutates, `--read-only` blocks every semantic tool its author hasn't declared
+`@mcp_tool(read_only=True)`, and `--allow` gates tool **names** too — `--allow reset_all` opts one
+specific tool back in, read-only or not. A `read_only=True` tool is the author's promise that it
+changes nothing: it stays callable under `--read-only` and carries the MCP `readOnlyHint`. So
+`--read-only` is a look-but-don't-touch surface, including the higher-level action layer, as long
+as that promise holds.
 
 ## Known limitations
 

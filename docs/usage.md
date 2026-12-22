@@ -214,6 +214,19 @@ JSON. So `--arg n=5` passes the number `5`, exactly what an agent sends as `{"n"
 `--arg 'n="5"'` passes the string. For a parameter with no type annotation, that JSON value is what
 the function receives on both surfaces; annotate the parameter if the type matters.
 
+A semantic tool counts as a write, so `--read-only` blocks it. Declare one that only reads with
+`@mcp_tool(read_only=True)`: it stays callable on a `--read-only` server, MCP clients see its
+`readOnlyHint`, and `inspect` marks it `[read-only]`. `--allow` still gates it by name. The flag is
+your word that the function changes nothing; streamlit-mcp doesn't check it. Because of that
+promise, `check` calls every read-only tool that takes no required argument.
+
+```python
+@mcp_tool(read_only=True)
+def list_reports():
+    """Names of the available reports."""
+    return {"reports": ["q1", "q2"]}
+```
+
 ## Drive it from the terminal
 
 The CLI calls the same engine an agent uses over MCP, so behavior matches exactly:
@@ -222,15 +235,24 @@ The CLI calls the same engine an agent uses over MCP, so behavior matches exactl
 streamlit-mcp inspect app.py                 # print the widgets
 streamlit-mcp inspect app.py --layout --json # full layout (widgets, outputs, state, unsupported)
 streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
+streamlit-mcp call app.py --click "Save" --read --state # outputs and session_state together
 streamlit-mcp call app.py --read-only --set "Name=x"   # guardrail: blocked, exit 1
 streamlit-mcp call app.py --allow "Name" --set "Age=5"  # allow-list: 'Age' blocked, exit 1
 streamlit-mcp call app.py --redact access_token --state # that key is dropped from state
 streamlit-mcp inspect app.py --user is_logged_in=true --user email=alice@example.com
 streamlit-mcp inspect app.py --context locale=fr-FR --context timezone=Europe/Paris
 streamlit-mcp check app.py                   # can each widget take back the value it reports?
+streamlit-mcp call app.py --tool summary --json --mcp  # the result exactly as an agent gets it
 streamlit-mcp config app.py                  # MCP client config, app path made absolute
 streamlit-mcp --version
 ```
+
+`call` normally drives the engine directly. `--mcp` runs the same sequence (`--set`, `--click`,
+`--tool`, `--read`, `--state`) over the MCP protocol instead, through FastMCP's in-memory client
+connected to the server `serve` builds with the same guardrail, `--user` and `--context` flags.
+What it prints is what an agent receives: an `@mcp_tool` result as FastMCP serializes it (a set
+becomes a list, a datetime an ISO 8601 string), tool arguments validated against the tool's
+schema, and refusals worded as the server words them. No subprocess, no port.
 
 ### Check an app before you hand it to an agent
 
@@ -249,6 +271,62 @@ back differs. Writing a widget's own value changes nothing, so the check is safe
 buttons are skipped (`--all` lists them, and disabled widgets). It exits 1 if a widget fails or
 the app raises, so it works as a CI step. `--json` prints `{results: [{identifier, kind, status,
 detail}], checked, failed, exception}`, and `--user`/`--context` work as for `inspect`.
+
+`--click` also clicks each enabled button and form submit button, each in a fresh session, so a
+form submits its fields' reported values. A click fails when it's refused or makes the app raise.
+It's opt-in because a click runs the app's handler, side effects included: an email sent, a row
+written. Buttons that only appear after another action aren't reached.
+
+```bash
+streamlit-mcp check app.py --click   # set round trip + every button and form submit
+```
+
+`check` also calls each `@mcp_tool` in the app with no arguments and fails one that raises
+(#287). A `read_only=True` tool is always called, since its author declared it changes nothing; a
+write tool is called only with `--click`, which already opts in to running the app's handlers. A
+tool with a required parameter is skipped, because check would have to invent its value. With
+`--mcp` the call goes through the server, so a result that doesn't match the tool's output schema
+(a `-> int` tool returning a string) fails too; without it, only a raise is caught. `--json` adds a `tools` list of `{name, read_only, status, detail}`, and `--all`
+lists the skipped ones.
+
+`check`, `inspect` and `call` drive the app through the engine directly. `--mcp` runs the same
+check over the MCP protocol instead: FastMCP's in-memory client connects to the server `serve`
+builds, so every call goes through JSON-RPC, FastMCP's argument validation and its result
+serialization, as an agent's calls do. No subprocess, no port. It first checks the handshake:
+`initialize` reports this streamlit-mcp version, and `list_tools` advertises the six core tools
+and every `@mcp_tool` in the app, with `readOnlyHint` on the read-only ones. A server that
+can't be built (an `@mcp_tool` FastMCP can't register, say) fails here the way `serve` would.
+`--json` adds a `protocol` list of `{check, status, detail}`. It combines with `--click`, each
+click on its own connection, and with `--user`/`--context`.
+
+```bash
+streamlit-mcp check app.py --mcp     # the same check, through a real MCP client
+```
+
+The round trip only ever sends valid values, so it can't see a widget that quietly accepts an
+impossible one. `--adversarial` also sends each widget values outside what it advertises and
+fails it if one is accepted: a value below `min` or above `max`, off a slider's step grid, a fraction
+for an integer, the wrong type, an option that isn't listed, a duplicate member, an inverted
+range, a non-boolean for a checkbox, a date outside its bounds, a time off its step. The values
+come from the widget's advertised `schema` and `constraints` only, so what it flags is a gap
+between what the agent is told and what a write enforces. An inverted range the widget puts back
+in order isn't a failure, and a `number_input` isn't probed off its step: a human can type any
+value into it, since `step` only drives its +/- buttons. A widget that advertises nothing to violate (a plain `text_input`) is
+skipped; `--all` lists it. Each widget starts in a fresh session, and so does the value after an
+accepted one. It's opt-in: an accepted value fires the widget's `on_change`, side effects
+included. `--json` adds an `adversarial` list of `{identifier, kind, status, detail, probes}`,
+and it combines with `--mcp`.
+
+```text
+$ streamlit-mcp check app.py --adversarial
+  slider        vol            PASS
+  multiselect   tags           PASS
+All 2 settable widgets accept the value they report.
+Out-of-domain values (--adversarial):
+  slider        vol            FAIL  accepted 1 (off the step grid), stored 1
+  multiselect   tags           FAIL  accepted ['a', 'a'] (a duplicate member), stored ['a', 'a']
+2 of 2 probed widgets accepted a value outside what they advertise.
+```
 
 ### Apps behind a login
 

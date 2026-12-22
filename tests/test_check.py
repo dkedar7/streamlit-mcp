@@ -127,3 +127,58 @@ class _FakeEngine:
 def test_a_value_that_does_not_read_back_fails(after, detail):
     (r,) = check_app(_FakeEngine(after))
     assert r["status"] == "fail" and detail in r["detail"]
+
+
+# --- check --click (#273): clicks each button / form submit in a fresh session ---
+CLICKS = """
+import streamlit as st
+st.text_input("Name", key="name")
+if st.button("Submit"):
+    raise ValueError("handler blew up on click")
+if st.button("Fine"):
+    st.session_state.fine = st.session_state.get("fine", 0) + 1
+    st.success("ok")
+st.button("Off", disabled=True)
+with st.form("f"):
+    v = st.text_input("Inner", "z")
+    if st.form_submit_button("Send") and v == "z":
+        raise RuntimeError("form handler crashed")
+"""
+
+
+def test_buttons_are_skipped_without_click(tmp_path, capsys):
+    assert main(["check", _app(tmp_path, CLICKS), "--json"]) == 0
+    rows = {r["identifier"]: r for r in json.loads(capsys.readouterr().out)["results"]}
+    assert rows["Submit"]["status"] == "skip" and "--click" in rows["Submit"]["detail"]
+
+
+def test_click_fails_a_crashing_button_and_form_submit(tmp_path, capsys):
+    assert main(["check", _app(tmp_path, CLICKS), "--click", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    rows = {r["identifier"]: r for r in report["results"]}
+    assert rows["Submit"]["status"] == "fail" and "handler blew up" in rows["Submit"]["detail"]
+    submit = next(r for i, r in rows.items() if i.startswith("FormSubmitter:f"))
+    assert submit["status"] == "fail" and "form handler crashed" in submit["detail"]
+    assert rows["Fine"] == {"identifier": "Fine", "kind": "button", "status": "pass",
+                            "detail": None}
+    assert rows["Off"]["status"] == "skip" and rows["Off"]["detail"] == "disabled"
+    assert rows["name"]["status"] == "pass" and rows["Inner"]["status"] == "pass"
+    assert report["failed"] == 2 and report["checked"] == 5
+
+
+def test_click_passes_an_app_whose_buttons_work(tmp_path, capsys):
+    src = 'import streamlit as st\nif st.button("Go"):\n    st.write("went")\n'
+    assert main(["check", _app(tmp_path, src), "--click"]) == 0
+    out = capsys.readouterr().out
+    assert "PASS" in next(ln for ln in out.splitlines() if "Go" in ln)
+    assert "All 1 checked widgets pass, buttons included." in out
+
+
+def test_each_click_starts_from_a_fresh_session(tmp_path, capsys):
+    # The second button raises only if the first one's click carried over.
+    src = ('import streamlit as st\n'
+           'if st.button("Arm"):\n    st.session_state.armed = True\n'
+           'if st.button("Fire") and st.session_state.get("armed"):\n'
+           '    raise RuntimeError("carried over")\n')
+    assert main(["check", _app(tmp_path, src), "--click", "--json"]) == 0
+    assert {r["status"] for r in json.loads(capsys.readouterr().out)["results"]} == {"pass"}

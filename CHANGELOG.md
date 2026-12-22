@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.27.0 (2026-12-22)
+
+- **New:** `check` calls each `@mcp_tool` with no arguments and fails one that raises (#287). A
+  crashing read-only tool used to pass `check` at exit 0 while `call --tool` crashed on it.
+  Read-only tools are called by default; write tools only with `--click`, since they run the
+  app's code; a tool with a required parameter is skipped. Over `--mcp` a result that breaks the
+  tool's output schema fails too. `--json` adds a `tools` list of `{name, read_only, status,
+  detail}`. **Behavior change:** an app whose read-only tool raises now fails `check`.
+
+## 0.26.1 (2026-12-21)
+
+- **Fix:** `check --adversarial` no longer fails a stepped `number_input` for accepting an
+  off-step value (#281). Streamlit's number box commits whatever is typed into it; `step` only
+  drives the +/- buttons, so `0.25` in a `step=0.5` box is a value a human can enter, and the
+  write path is right to accept it. Only a slider, which a human can only drag between its stops,
+  is still probed off its grid (#90). A `number_input`'s bounds and integer type are still probed.
+
+## 0.26.0 (2026-12-20)
+
+- **New:** `check --adversarial` sends each widget values outside what it advertises (below
+  `min`/above `max`, off the step grid, a fraction for an integer, the wrong type, an unlisted
+  option, a duplicate member, an inverted range, a non-boolean, a date outside its bounds, a time
+  off its step) and fails a widget that accepts one (#279). The values come from the widget's
+  advertised `schema` and `constraints` only, never from the write path under test. Each widget
+  starts in a fresh session. Opt-in, because an accepted value fires `on_change`; `--json` adds an
+  `adversarial` list; works with `--mcp`. On Streamlit 1.68 it flags the open #89, #90, #101,
+  #113, #119 and #122. Widgets that advertise nothing to violate, such as a `text_input`, whose
+  `max_chars` isn't advertised (#97), are skipped.
+
+## 0.25.0 (2026-12-19)
+
+- **New:** `call --mcp` runs the call sequence (`--set`, `--click`, `--tool`/`--arg`, `--read`,
+  `--state`) over the MCP protocol (#277), through the same in-memory FastMCP client as
+  `check --mcp`, against the server `serve` builds with the same `--read-only`, `--allow`,
+  `--redact`, `--user` and `--context`. It is the CLI's only way to call an `@mcp_tool` the way
+  an agent does: the result is printed as FastMCP serializes it (a set as a list, a datetime in
+  ISO 8601; scalars unwrapped from FastMCP's `{"result": ...}` envelope), and `--arg` values are
+  validated against the tool's schema. `--strict` and the exit codes are unchanged. Without
+  `--mcp`, `call` is unchanged.
+
+## 0.24.0 (2026-12-18)
+
+- **New:** `check --mcp` runs the check over the MCP protocol (#275). An in-memory FastMCP
+  client connects to the server `serve` builds, so each `list_widgets`, `set_widget`, `click`
+  and `read_output` goes through JSON-RPC, FastMCP's argument validation and its serialization;
+  no subprocess, no port. It also checks the handshake: `initialize` names this version, and
+  `list_tools` advertises the core tools and every `@mcp_tool`, with `readOnlyHint` on the
+  read-only ones. A server `serve` can't build (an `@mcp_tool` FastMCP rejects) used to pass
+  `check`; it now fails `check --mcp`. `--json` adds a `protocol` list. Without `--mcp`,
+  `check` is unchanged.
+
+## 0.23.0 (2026-12-17)
+
+- **New:** `check --click` also clicks each enabled button and form submit button, each in a
+  fresh session, and fails one when the click is refused or makes the app raise (#273). A
+  crashing click handler used to pass `check` because buttons were always skipped. Opt-in,
+  because clicks run the app's handlers and their side effects; without it, buttons are still
+  skipped and `check` writes nothing new.
+
+## 0.22.1 (2026-12-16)
+
+- **Fix:** `call --read --state` prints both the outputs and session_state (#270). `--state` used
+  to win silently, dropping the outputs, including the result of the action just taken, and in
+  `--json` the `outputs` and `exception` fields too. With both flags, `--json` prints the full
+  `read_output` payload (outputs, session_state, exception), as the agent gets over MCP. Either
+  flag alone behaves as before.
+
+## 0.22.0 (2026-12-15)
+
+- **New:** `@mcp_tool(read_only=True)` declares a semantic tool that only reads (#268). It stays
+  callable on a `--read-only` server (CLI and MCP), carries the MCP `readOnlyHint` annotation,
+  and `inspect` marks it `[read-only]` (`"read_only": true` in `--json`). `--allow` still gates it
+  by name. Undeclared tools are still treated as writes and blocked by `--read-only`, so
+  existing servers behave as before.
+
 ## 0.21.1 (2026-12-14)
 
 - **Fix:** a `color_picker`'s schema now carries the hex rule the write enforces,
