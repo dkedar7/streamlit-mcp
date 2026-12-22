@@ -8,6 +8,7 @@ holds by construction. Guardrail flags apply identically to the CLI and the serv
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import os
@@ -456,6 +457,8 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
                 guard_semantic_tool(build_guardrails(args), args.tool,  # read-only / allow-list
                                     read_only=spec.read_only)
                 result = spec.func(**kwargs)
+                if asyncio.iscoroutine(result):
+                    result = asyncio.run(result)
                 if args.json or not isinstance(result, str):
                     # Use the same JSON conversion as FastMCP for semantic tool values.
                     # Keep the existing string fallback for values without JSON representation.
@@ -475,18 +478,16 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
         return 0
     try:
         eng = _engine(args) if mcp is None else mcp
-        for item in args.set or []:
+        for option, item in args.widget_actions or ():
+            if option == "--click":
+                eng.click(item)
+                continue
             if "=" not in item:
                 raise ValueError(f"--set expects 'identifier=value', got {item!r}")
             ident, raw = item.split("=", 1)
             ident = ident.strip()
-            # Resolved against the app as it stands NOW, not as it started: an earlier --set can
-            # reveal a widget (a "show advanced" checkbox, a wizard step), and a target table
-            # snapshotted once up front didn't contain it — so its value fell back to the bare
-            # JSON parse and `comment=true` was stored as 'True' (#172, the #43/#54 class).
+            # An earlier action can reveal the widget, so resolve against the current app.
             eng.set_widget(ident, _resolve_value(_set_targets(eng).get(ident), raw))
-        for ident in args.click or []:
-            eng.click(ident)
         # --read and --state together means both, not "--state wins" (#270): read_output already
         # carries the outputs, session_state and exception, as it does for the agent over MCP.
         both = args.read and args.state
@@ -600,6 +601,206 @@ def check_app(eng: Engine, fresh: Optional[Callable[[], Engine]] = None) -> list
         else:
             results.append({**row, "status": "pass", "detail": None})
     return results
+
+
+NOT_AN_OPTION = "__not_an_option__"
+
+
+def _num(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _finite(x: Any) -> bool:
+    # number_input with no bounds advertises +/-1.8e308; there's no "below" that to probe.
+    return _num(x) and abs(x) < 1e300
+
+
+def _clock(text: str) -> Optional[int]:
+    """'09:30' / '09:30:15' -> seconds since midnight, or None."""
+    try:
+        parts = [int(p) for p in text.split(":")]
+    except (AttributeError, ValueError):
+        return None
+    if len(parts) not in (2, 3):
+        return None
+    h, m, sec = (parts + [0])[:3]
+    return h * 3600 + m * 60 + sec
+
+
+def adversarial_values(w: dict) -> list[tuple[Any, str]]:
+    """Values outside a widget's domain, each with what makes it invalid (#279).
+
+    They are derived only from what the widget advertises (its ``value``, ``schema`` and
+    ``constraints``), never from the write path being tested, so a value the write accepts is a
+    hole in what the agent was promised. A widget that advertises nothing to violate (a plain
+    text_input: ``max_chars`` isn't advertised, #97) gets no values and is skipped."""
+    kind, v = w["kind"], w.get("value")
+    c = w.get("constraints") or {}
+    schema = ((w.get("schema") or {}).get("properties") or {}).get("value") or {}
+    lo, hi, step = c.get("min"), c.get("max"), c.get("step")
+    pair = isinstance(v, list) and len(v) == 2
+    out: list[tuple[Any, str]] = []
+    if pair and v[0] != v[1] and kind in ("slider", "select_slider", "date_input"):
+        out.append(([v[1], v[0]], "an inverted range"))
+    if kind in ("checkbox", "toggle"):
+        out += [(2, "not a boolean"), ("maybe", "not a boolean")]
+    elif kind == "color_picker":
+        out.append(("red", "not a #RGB/#RRGGBB color"))
+    elif isinstance(c.get("options"), list) and c["options"]:
+        opts = c["options"]
+        if schema.get("type") == "array" and not pair:
+            out += [([opts[0], opts[0]], "a duplicate member"),
+                    ([NOT_AN_OPTION], "not one of the advertised options")]
+        elif pair:
+            out.append(([opts[0], NOT_AN_OPTION], "not one of the advertised options"))
+        else:
+            out.append((NOT_AN_OPTION, "not one of the advertised options"))
+    elif kind in ("slider", "number_input", "feedback") and (_num(v) or v is None):
+        by = step if _num(step) and step > 0 else 1
+        if _finite(lo):
+            out.append((lo - by, "below the minimum"))
+        if _finite(hi):
+            out.append((hi + by, "above the maximum"))
+        if c.get("integer"):
+            out.append(((lo if _finite(lo) else 0) + 0.5, "not an integer"))
+        # Only a slider's grid is out of reach for a human, who can only drag between its stops.
+        # A number_input commits whatever is typed into it (Streamlit's frontend sends the parsed
+        # text, not snapped to step; step only drives the +/- buttons), so 0.25 in a step=0.5 box
+        # is a value a human can enter, and probing it was a false failure (#281).
+        if (kind == "slider" and _finite(lo) and _num(step) and step > 0
+                and (not c.get("integer") or step >= 2)):
+            off = lo + (1 if c.get("integer") else step / 2)
+            if not _finite(hi) or off < hi:
+                out.append((off, "off the step grid"))
+        out.append(("x", "not a number"))
+    elif kind == "slider" and pair and all(_num(x) for x in v) and _finite(lo):
+        out.append(([lo - (step if _num(step) and step > 0 else 1), v[1]], "below the minimum"))
+    elif kind == "date_input" and isinstance(v, str):
+        import datetime as _dt
+        for bound, delta, why in ((lo, -1, "before the minimum"), (hi, 1, "after the maximum")):
+            try:
+                day = _dt.date.fromisoformat(bound) + _dt.timedelta(days=delta)
+            except (TypeError, ValueError):
+                continue
+            out.append((day.isoformat(), why))
+        out.append(("not a date", "not a date"))
+    elif kind == "time_input" and isinstance(v, str):
+        now = _clock(v)
+        if now is not None and _num(step) and step >= 2:
+            t = (now + int(step) // 2) % 86400
+            out.append((f"{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}", "off the step grid"))
+        out.append(("25:61", "not a time"))
+    elif kind in ("text_input", "text_area") and _num(schema.get("maxLength")):
+        out.append(("x" * (int(schema["maxLength"]) + 1), "longer than maxLength"))
+    return out
+
+
+def adversarial_check(eng: Any, fresh: Callable[[], Any]) -> list[dict]:
+    """Send each widget the out-of-domain values from ``adversarial_values`` and report the ones
+    it accepts (#279). Each widget starts from a fresh session, and so does the probe after an
+    accepted one, since an accepted write leaves an impossible value behind; a rejected write is
+    rolled back by the runtime. Buttons aren't probed."""
+    rows = []
+    for w in eng.list_widgets()["widgets"]:
+        if w.get("action"):
+            continue
+        ident, kind = w["identifier"], w["kind"]
+        row = {"identifier": ident, "kind": kind}
+        skip = _skip_reason(w, clicking=True)
+        values = [] if skip else adversarial_values(w)
+        if not values:
+            rows.append({**row, "status": "skip",
+                         "detail": skip or "advertises no constraint to violate", "probes": []})
+            continue
+        probes, session = [], None
+        for value, why in values:
+            session = session or fresh()
+            before = session.read_output().get("exception")
+            try:
+                session.set_widget(ident, value)
+            except Exception as e:
+                probes.append({"value": value, "why": why, "outcome": "rejected",
+                               "detail": str(e)})
+                continue
+            after = session.read_output().get("exception")
+            back = next((x.get("value") for x in session.list_widgets()["widgets"]
+                         if x["identifier"] == ident and x["kind"] == kind), None)
+            session = None  # don't let the impossible value leak into the next probe
+            raised = after and after != before
+            if (why == "an inverted range" and not raised
+                    and _comparable(back) == _comparable(value[::-1])):
+                # Put back in order, as a human's crossed handles would be: a value a human can
+                # produce, not the impossible state #101 is about.
+                probes.append({"value": value, "why": why, "outcome": "normalized",
+                               "detail": f"stored {back!r}"})
+                continue
+            detail = f"stored {back!r}"
+            if raised:
+                detail += f", and the app raised: {after}"
+            probes.append({"value": value, "why": why, "outcome": "accepted", "detail": detail})
+        accepted = [p for p in probes if p["outcome"] == "accepted"]
+        if accepted:
+            detail = "; ".join(f"accepted {p['value']!r} ({p['why']}), {p['detail']}"
+                               for p in accepted)
+            rows.append({**row, "status": "fail", "detail": detail, "probes": probes})
+        else:
+            n = sum(p["outcome"] == "rejected" for p in probes)
+            parts = [f"rejected {n} out-of-domain value" + ("s" if n != 1 else "")] if n else []
+            if n < len(probes):
+                parts.append("put the inverted range back in order")
+            detail = ", ".join(parts)
+            rows.append({**row, "status": "pass", "detail": detail, "probes": probes})
+    return rows
+
+
+def _required_params(func: Callable) -> list[str]:
+    """The parameters a call has to supply, which ``check`` has no value for."""
+    import inspect
+    try:
+        params = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return []
+    return [p.name for p in params if p.default is inspect.Parameter.empty
+            and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+
+
+def check_tools(eng: Any, writes: bool) -> list[dict]:
+    """Call each ``@mcp_tool`` with no arguments and fail it if the call raises (#287).
+
+    A read-only tool is called by default: its author declared it changes nothing. A write tool
+    runs the app's own code, side effects included, so it's called only when ``writes`` is set
+    (``check --click``, which already opts in to running the app's handlers). A tool with a
+    required parameter is skipped, since check would have to invent its value. Over MCP (``eng``
+    is an McpEngine) the call goes through the server, so FastMCP's serialization and its check of
+    the result against the tool's output schema apply too."""
+    import asyncio
+    import inspect
+
+    rows = []
+    for spec in registered_semantic_tools():
+        row = {"name": spec.name, "read_only": spec.read_only}
+        required = _required_params(spec.func)
+        if required:
+            rows.append({**row, "status": "skip", "detail": "takes required argument(s) "
+                         f"{', '.join(required)}, which check can't invent"})
+            continue
+        if not spec.read_only and not writes:
+            rows.append({**row, "status": "skip",
+                         "detail": "write tool (not declared read_only; --click calls it)"})
+            continue
+        try:
+            if isinstance(eng, McpEngine):
+                eng.call_tool(spec.name, {})
+            else:
+                result = spec.func()
+                if inspect.isawaitable(result):  # an async tool raises only when awaited
+                    asyncio.run(result)
+        except Exception as e:
+            first = (str(e).strip().splitlines() or [""])[0]  # a schema error runs to many lines
+            rows.append({**row, "status": "fail", "detail": f"raised {type(e).__name__}: {first}"})
+            continue
+        rows.append({**row, "status": "pass", "detail": None})
+    return rows
 
 
 CORE_TOOLS = ("list_widgets", "get_layout", "set_widget", "click", "read_output", "get_state")
@@ -771,6 +972,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             protocol = check_protocol(eng)
         exception = eng.read_output().get("exception")
         results = check_app(eng, fresh if args.click else None)
+        adversarial = adversarial_check(eng, fresh) if args.adversarial else []
+        tools = check_tools(eng, writes=args.click)
     except Exception as e:
         print(str(e), file=sys.stderr)
         return 1
@@ -781,12 +984,19 @@ def cmd_check(args: argparse.Namespace) -> int:
     failed = [r for r in results if r["status"] == "fail"]
     checked = [r for r in results if r["status"] != "skip"]
     protocol_failed = any(r["status"] == "fail" for r in protocol)
+    adv_failed = [r for r in adversarial if r["status"] == "fail"]
+    adv_probed = [r for r in adversarial if r["status"] != "skip"]
+    tools_failed = [r for r in tools if r["status"] == "fail"]
+    tools_called = [r for r in tools if r["status"] != "skip"]
     via = " over MCP" if args.mcp else ""
     if args.json:
         out = {"results": results, "checked": len(checked), "failed": len(failed),
                "exception": exception}
         if args.mcp:
             out["protocol"] = protocol
+        if args.adversarial:
+            out["adversarial"] = adversarial
+        out["tools"] = tools
         print(json.dumps(out, indent=2, default=str))
     else:
         for r in protocol:
@@ -801,6 +1011,13 @@ def cmd_check(args: argparse.Namespace) -> int:
             if r["detail"]:
                 line += f"  {r['detail']}"
             print(line)
+        for r in tools:
+            if r["status"] == "skip" and not args.all:
+                continue
+            line = f"  {'mcp_tool':<13} {r['name']:<14} {r['status'].upper()}"
+            if r["detail"]:
+                line += f"  {r['detail']}"
+            print(line)
         if exception:
             print(f"  exception: {exception}")
         if failed:
@@ -811,9 +1028,27 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"All {len(checked)} checked widgets pass{via}, buttons included.")
         else:
             print(f"All {len(checked)} settable widgets accept the value they report{via}.")
+        if tools_failed:
+            print(f"{len(tools_failed)} of {len(tools_called)} called @mcp_tool tools "
+                  f"raised{via}.")
+        elif tools_called:
+            print(f"All {len(tools_called)} called @mcp_tool tools return without error{via}.")
         if protocol_failed:
             print("The MCP handshake check failed.")
-    return 1 if failed or exception or protocol_failed else 0
+        if args.adversarial:
+            print("Out-of-domain values (--adversarial):")
+            for r in adversarial:
+                if r["status"] == "skip" and not args.all:
+                    continue
+                print(f"  {r['kind']:<13} {r['identifier']:<14} {r['status'].upper()}  "
+                      f"{r['detail']}")
+            if adv_failed:
+                print(f"{len(adv_failed)} of {len(adv_probed)} probed widgets accepted a value "
+                      f"outside what they advertise{via}.")
+            else:
+                print(f"All {len(adv_probed)} probed widgets reject every out-of-domain "
+                      f"value{via}.")
+    return 1 if failed or exception or protocol_failed or adv_failed or tools_failed else 0
 
 
 # --------------------------------------------------------------------- parser
@@ -855,6 +1090,17 @@ def _add_user_flag(p: argparse.ArgumentParser) -> None:
                    help="what the app reads as st.context (repeatable), e.g. --context "
                         "locale=fr-FR --context timezone=Europe/Paris. Keys: "
                         + ", ".join(sorted(CONTEXT_FIELDS)) + " (headers and cookies can't be set)")
+
+
+class _AppendWidgetAction(argparse.Action):
+    """Collect different call flags in the order argparse encounters them."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        actions = getattr(namespace, self.dest, None)
+        if actions is None:
+            actions = []
+            setattr(namespace, self.dest, actions)
+        actions.append((option_string, values))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -909,8 +1155,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_call = sub.add_parser("call", help="drive the app (same engine agents use)")
     p_call.add_argument("app")
-    p_call.add_argument("--set", action="append", help="identifier=value (repeatable)")
-    p_call.add_argument("--click", action="append", help="button identifier (repeatable)")
+    p_call.add_argument("--set", dest="widget_actions", action=_AppendWidgetAction,
+                        metavar="IDENTIFIER=VALUE", help="set a widget (repeatable, in flag order)")
+    p_call.add_argument("--click", dest="widget_actions", action=_AppendWidgetAction,
+                        metavar="IDENTIFIER", help="click a button (repeatable, in flag order)")
     p_call.add_argument("--tool", help="invoke a @mcp_tool semantic tool by name")
     p_call.add_argument("--arg", action="append",
                         help="key=value argument for --tool (repeatable)")
@@ -935,8 +1183,15 @@ def build_parser() -> argparse.ArgumentParser:
                          help="also list the widgets it skips (buttons, disabled widgets)")
     p_check.add_argument("--click", action="store_true",
                          help="also click each button and form submit, each in a fresh session, "
-                              "and fail if that makes the app raise. Clicks run the app's "
-                              "handlers, side effects included")
+                              "and fail if that makes the app raise; and call each write "
+                              "@mcp_tool (read-only ones are always called). Clicks and write "
+                              "tools run the app's handlers, side effects included")
+    p_check.add_argument("--adversarial", action="store_true",
+                         help="also send each widget values outside what it advertises (off the "
+                              "step grid, out of range, an unknown option, a duplicate member, "
+                              "an inverted range...), each widget in a fresh session, and fail "
+                              "it if one is accepted. An accepted value fires the widget's "
+                              "on_change, side effects included")
     p_check.add_argument("--mcp", action="store_true",
                          help="run the check over the MCP protocol, through an in-memory client "
                               "connected to the server serve builds, and check the handshake")

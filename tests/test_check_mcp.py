@@ -22,11 +22,12 @@ st.text_input("Locked", "x", disabled=True)
 st.button("Go")
 """
 
-# #83: a datetime slider reports a value that set_widget can't take back.
-DT_SLIDER = """
-from datetime import datetime
-st.slider("DTSlider", min_value=datetime(2026, 1, 1), max_value=datetime(2026, 12, 31),
-          value=datetime(2026, 6, 1))
+# Raises on the rerun a write triggers, so writing back the reported value fails.
+CRASH_ON_WRITE = """
+st.session_state.runs = st.session_state.get("runs", 0) + 1
+
+if st.session_state.runs > 1:
+    raise ValueError("second run")
 """
 
 CLICKS = """
@@ -64,7 +65,7 @@ def test_check_over_mcp_passes_and_checks_the_handshake(tmp_path, capsys):
 
 
 def test_mcp_results_match_the_engine_check(tmp_path, capsys):
-    app = _app(tmp_path, DRIVABLE + DT_SLIDER)
+    app = _app(tmp_path, DRIVABLE + CRASH_ON_WRITE)
     assert main(["check", app, "--json"]) == 1
     engine = _report(capsys)
     assert main(["check", app, "--json", "--mcp"]) == 1
@@ -73,7 +74,7 @@ def test_mcp_results_match_the_engine_check(tmp_path, capsys):
         return {r["identifier"]: r["status"] for r in rep["results"]}
 
     assert status(over_mcp) == status(engine)
-    assert status(over_mcp)["DTSlider"] == "fail"  # #83, seen through the protocol too
+    assert status(over_mcp)["Name"] == "fail"  # an engine failure, seen through the protocol too
     assert {r["check"]: r["status"] for r in over_mcp["protocol"]} == {
         "initialize": "pass", "list_tools": "pass"}
     assert "protocol" not in engine  # the default report is unchanged

@@ -35,6 +35,11 @@ transport for local clients.
 | `read_output()` | the rendered element tree, agent-readable |
 | `get_state()` | the app's `session_state` |
 
+MCP `set_widget` and `click` include an `introduced_exception` boolean. It is true
+only when the app had no reported exception before the action and reports one
+after it. The response still includes the rendered output and exception, so the
+client can inspect the app after the failure.
+
 Widgets and outputs are returned in **document/render order** (the order the app renders them,
 recursing through the sidebar and columns), so the layout an agent reads back matches the app.
 
@@ -58,9 +63,11 @@ the chart is never silently missing: `plotly pie chart (pie data not captured)`.
 Supported widgets: `text_input`, `number_input`, `text_area`, `slider`, `select_slider`,
 `selectbox`, `multiselect`, `checkbox`, `toggle`, `radio`, `button`, `date_input`,
 `time_input`, `color_picker`, `pills`, `segmented_control`, `feedback`, `data_editor`. Input widgets
-streamlit-mcp can't drive (`file_uploader`, `camera_input`, `audio_input`, `chat_input`, …) are reported explicitly on every surface (text `--layout`, `--json`, and MCP `get_layout`), never silently
-dropped — wherever they're placed, including `st.sidebar.file_uploader(...)` and inside columns,
-tabs and containers.
+streamlit-mcp can't drive (`file_uploader`, `camera_input`, `audio_input`, `chat_input`, …) appear in
+the `unsupported` section from `streamlit-mcp inspect app.py --layout`, or in the `unsupported`
+field from `streamlit-mcp inspect app.py --layout --json` and MCP `get_layout`.
+Plain `inspect`, `inspect --json`, MCP `list_widgets`, and MCP `read_output` do not list these
+widgets. The layout views find them in the sidebar as well as inside columns, tabs and containers.
 
 An `st.data_editor` is driven with edits in Streamlit's own protocol:
 
@@ -103,6 +110,11 @@ edits are held until the submit, like any other field, and `table` shows them as
     `--set "Price=[20, 80]"`, `set_widget("Dates", ["2026-01-01", "2026-01-31"])`. Sending a single
     value to one (or a list to a single-handle widget) is rejected rather than silently dropped.
 
+    Date, time, and datetime `st.slider` values use ISO strings, not epoch numbers. The same
+    strings are accepted on write, including both endpoints for a range slider. For example,
+    `set_widget("Meeting", "2026-04-15T09:30:00")` uses the widget's local time. Temporal sliders
+    list ISO `min` and `max` values in `constraints`, with the step in `step_microseconds`.
+
 !!! note "Forms"
     An `st.form` is driven the way a human drives it: set the fields, then click the form's submit
     button (by its label, e.g. `--click "Submit"`). The submit button is reported as a regular
@@ -142,16 +154,13 @@ edits are held until the submit, like any other field, and `table` shows them as
     settable, so the round-trip still works.
 
 !!! note "Selection widgets (`pills`, `segmented_control`) and `feedback`"
-    A `pills`/`segmented_control` is single- or multi-select depending on its `selection_mode`,
-    and Streamlit exposes no flag for which — the **value's shape** is the signal, as it is for a
-    range widget. A single-select holds a bare option (or `null` before anything is chosen) and
-    advertises the option itself; a multi-select holds a list (`[]` when empty) and advertises an
-    array. Sending a bare option to a multi-select means "select just this one", as with
-    `multiselect`; a multi-select is cleared with `[]`.
+    The `selection_mode` of a `pills` or `segmented_control` determines the shape of its value.
+    A single-select holds a bare option or `null` when empty. Use
+    `set_widget(id, null)` to clear it. If the app sets `required=True`, you can change the
+    selection but cannot clear it once an option is selected.
 
-    Once a selection is made it **cannot be cleared with `null`** — Streamlit's testing API
-    silently ignores that, so `set_widget(id, null)` is rejected rather than reported as a success
-    that never happened. Select a different option, or send `[]` on a multi-select.
+    A multi-select holds a list and advertises an array. Sending a bare option means "select
+    just this one", as with `multiselect`. Send `[]` to clear a multi-select.
 
     An `st.feedback` rating is an **index into its scale** — `thumbs` is `0-1`, `faces` and
     `stars` are `0-4` — and it advertises those bounds. Out-of-range ratings are rejected up front
@@ -212,7 +221,8 @@ the function receives on both surfaces; annotate the parameter if the type matte
 A semantic tool counts as a write, so `--read-only` blocks it. Declare one that only reads with
 `@mcp_tool(read_only=True)`: it stays callable on a `--read-only` server, MCP clients see its
 `readOnlyHint`, and `inspect` marks it `[read-only]`. `--allow` still gates it by name. The flag is
-your word that the function changes nothing; streamlit-mcp doesn't check it.
+your word that the function changes nothing; streamlit-mcp doesn't check it. Because of that
+promise, `check` calls every read-only tool that takes no required argument.
 
 ```python
 @mcp_tool(read_only=True)
@@ -275,6 +285,14 @@ written. Buttons that only appear after another action aren't reached.
 streamlit-mcp check app.py --click   # set round trip + every button and form submit
 ```
 
+`check` also calls each `@mcp_tool` in the app with no arguments and fails one that raises
+(#287). A `read_only=True` tool is always called, since its author declared it changes nothing; a
+write tool is called only with `--click`, which already opts in to running the app's handlers. A
+tool with a required parameter is skipped, because check would have to invent its value. With
+`--mcp` the call goes through the server, so a result that doesn't match the tool's output schema
+(a `-> int` tool returning a string) fails too; without it, only a raise is caught. `--json` adds a `tools` list of `{name, read_only, status, detail}`, and `--all`
+lists the skipped ones.
+
 `check`, `inspect` and `call` drive the app through the engine directly. `--mcp` runs the same
 check over the MCP protocol instead: FastMCP's in-memory client connects to the server `serve`
 builds, so every call goes through JSON-RPC, FastMCP's argument validation and its result
@@ -287,6 +305,31 @@ click on its own connection, and with `--user`/`--context`.
 
 ```bash
 streamlit-mcp check app.py --mcp     # the same check, through a real MCP client
+```
+
+The round trip only ever sends valid values, so it can't see a widget that quietly accepts an
+impossible one. `--adversarial` also sends each widget values outside what it advertises and
+fails it if one is accepted: a value below `min` or above `max`, off a slider's step grid, a fraction
+for an integer, the wrong type, an option that isn't listed, a duplicate member, an inverted
+range, a non-boolean for a checkbox, a date outside its bounds, a time off its step. The values
+come from the widget's advertised `schema` and `constraints` only, so what it flags is a gap
+between what the agent is told and what a write enforces. An inverted range the widget puts back
+in order isn't a failure, and a `number_input` isn't probed off its step: a human can type any
+value into it, since `step` only drives its +/- buttons. A widget that advertises nothing to violate (a plain `text_input`) is
+skipped; `--all` lists it. Each widget starts in a fresh session, and so does the value after an
+accepted one. It's opt-in: an accepted value fires the widget's `on_change`, side effects
+included. `--json` adds an `adversarial` list of `{identifier, kind, status, detail, probes}`,
+and it combines with `--mcp`.
+
+```text
+$ streamlit-mcp check app.py --adversarial
+  slider        vol            PASS
+  multiselect   tags           PASS
+All 2 settable widgets accept the value they report.
+Out-of-domain values (--adversarial):
+  slider        vol            FAIL  accepted 1 (off the step grid), stored 1
+  multiselect   tags           FAIL  accepted ['a', 'a'] (a duplicate member), stored ['a', 'a']
+2 of 2 probed widgets accepted a value outside what they advertise.
 ```
 
 ### Apps behind a login

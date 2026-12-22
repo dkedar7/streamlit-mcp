@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.27.0 (2026-12-22)
+
+- **New:** `check` calls each `@mcp_tool` with no arguments and fails one that raises (#287). A
+  crashing read-only tool used to pass `check` at exit 0 while `call --tool` crashed on it.
+  Read-only tools are called by default; write tools only with `--click`, since they run the
+  app's code; a tool with a required parameter is skipped. Over `--mcp` a result that breaks the
+  tool's output schema fails too. `--json` adds a `tools` list of `{name, read_only, status,
+  detail}`. **Behavior change:** an app whose read-only tool raises now fails `check`.
+
+## 0.26.1 (2026-12-21)
+
+- **Fix:** `check --adversarial` no longer fails a stepped `number_input` for accepting an
+  off-step value (#281). Streamlit's number box commits whatever is typed into it; `step` only
+  drives the +/- buttons, so `0.25` in a `step=0.5` box is a value a human can enter, and the
+  write path is right to accept it. Only a slider, which a human can only drag between its stops,
+  is still probed off its grid (#90). A `number_input`'s bounds and integer type are still probed.
+
+## 0.26.0 (2026-12-20)
+
+- **New:** `check --adversarial` sends each widget values outside what it advertises (below
+  `min`/above `max`, off the step grid, a fraction for an integer, the wrong type, an unlisted
+  option, a duplicate member, an inverted range, a non-boolean, a date outside its bounds, a time
+  off its step) and fails a widget that accepts one (#279). The values come from the widget's
+  advertised `schema` and `constraints` only, never from the write path under test. Each widget
+  starts in a fresh session. Opt-in, because an accepted value fires `on_change`; `--json` adds an
+  `adversarial` list; works with `--mcp`. On Streamlit 1.68 it flags the open #89, #90, #101,
+  #113, #119 and #122. Widgets that advertise nothing to violate, such as a `text_input`, whose
+  `max_chars` isn't advertised (#97), are skipped.
+
 ## 0.25.0 (2026-12-19)
 
 - **New:** `call --mcp` runs the call sequence (`--set`, `--click`, `--tool`/`--arg`, `--read`,

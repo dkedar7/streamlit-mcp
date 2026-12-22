@@ -173,6 +173,7 @@ _EMPTY_EDITS = {"edited_rows": {}, "added_rows": [], "deleted_rows": []}
 _TEMPORAL_CELLS = {"datetime": "YYYY-MM-DDTHH:MM:SS", "date": "YYYY-MM-DD", "time": "HH:MM:SS",
                    "datetime with a UTC offset": "YYYY-MM-DDTHH:MM:SS+HH:MM"}
 _TEMPORAL_FORMATS = {"datetime": "date-time", "date": "date", "time": "time"}
+_SLIDER_TEMPORAL_TYPES = {"DATE": datetime.date, "TIME": datetime.time, "DATETIME": datetime.datetime}
 # The only shape each picker sends (#256, #258): pd.Timestamp alone also reads "09:30:00" as
 # today at 09:30 and "2026-03-01T09:30" as a date, which a date-only picker can't produce, and a
 # datetime picker always sends both a date and a time. A UTC offset must match the column: the
@@ -286,7 +287,7 @@ def _json_safe(v):
 _CHART_MARKS = {"circle": "scatter", "point": "scatter"}
 
 # The two container nodes _walk yields before their children. They bracket the tree rather than
-# being content in it, so they never count as the last rendered element (see _exception).
+# being content in it, so they never count as the last rendered element (see app_exception).
 _ROOT_BLOCKS = ("sidebar", "main")
 
 
@@ -409,7 +410,7 @@ class AppTestRuntime:
         # depends on the Streamlit version (1.58 drops it, 1.67 keeps it). See _edit_table.
         self._table_edits: dict[str, dict] = {}
 
-    def _run_script(self) -> None:
+    def _run_script(self, *, clear_groups=()) -> None:
         """Run the app, keeping its stdout output (tracebacks, print) off our stdout. Uses a
         generous timeout — AppTest's 3s default spuriously trips for a slow app or a loaded CI
         box; a real app run finishes in well under a second."""
@@ -418,7 +419,18 @@ class AppTestRuntime:
         with _stdout_to_stderr(), _seeded_run(
                 None if hasattr(self.at, "user") else self._user,
                 None if hasattr(self.at, "context") else self._context):
-            self.at.run(timeout=30)
+            # Older AppTest (including 1.58 and 1.64) reads the previous selection back
+            # immediately after ButtonGroup.set_value(None). Send the empty selection a
+            # browser sends in that case. set_value([]) would format [] as a single option.
+            stale_ids = {el.id for el in clear_groups if el.value is not None}
+            if stale_ids:
+                states = self.at._tree.get_widget_states()
+                for widget in states.widgets:
+                    if widget.id in stale_ids:
+                        del widget.string_array_value.data[:]
+                self.at._run(states, timeout=30)
+            else:
+                self.at.run(timeout=30)
 
     def run(self) -> None:
         self._run_script()
@@ -430,7 +442,7 @@ class AppTestRuntime:
 
     # ------------------------------------------------------------- introspect
     def _walk(self):
-        """Yield every element under the sidebar then main blocks, in document/render order.
+        """Yield sidebar and main elements in render order, then the open dialog if any.
         AppTest's typed accessors (at.text_input, at.markdown, ...) each return one list per kind,
         so concatenating them kind-by-kind reorders the app — every heading hoisted above all body
         text, a form's fields regrouped by type — bearing no relation to how it renders (#39).
@@ -442,6 +454,11 @@ class AppTestRuntime:
             if root is None:
                 continue
             yield from root
+        # Dialogs are modal overlays in AppTest's event block, outside main and sidebar.
+        # Walk only the dialog subtree; toasts are collected separately after the outputs.
+        for event in self.at.get("event"):
+            for dialog in event.get("dialog"):
+                yield from dialog
 
     def _iter_widgets(self):
         """(kind, index, el) for every supported widget in document order. The single source of
@@ -739,6 +756,20 @@ class AppTestRuntime:
             return int(val)
         return val
 
+    @classmethod
+    def _value_bound(cls, kind: str, el, name: str) -> Any:
+        value = cls._numeric_bound(el, name)
+        temporal = cls._data_type(el) if kind == "slider" else None
+        if value is None or temporal not in _SLIDER_TEMPORAL_TYPES:
+            return value
+        # Streamlit stores wall-clock microseconds since the epoch, not a timezone conversion.
+        bound = datetime.datetime(1970, 1, 1) + datetime.timedelta(microseconds=value)
+        if temporal == "DATE":
+            return bound.date()
+        if temporal == "TIME":
+            return bound.time()
+        return bound
+
     def snapshot(self) -> RuntimeSnapshot:
         self._ensure()
         output_kinds = set(OUTPUT_KINDS)
@@ -755,8 +786,8 @@ class AppTestRuntime:
                 options=list(getattr(el, "options", []) or []) or None,
                 # A feedback widget carries no min/max of its own; its bounds are the option count
                 # implied by its style, so they're derived and advertised like any other range.
-                min=0 if kind == "feedback" else self._numeric_bound(el, "min"),
-                max=self._feedback_max(el) if kind == "feedback" else self._numeric_bound(el, "max"),
+                min=0 if kind == "feedback" else self._value_bound(kind, el, "min"),
+                max=self._feedback_max(el) if kind == "feedback" else self._value_bound(kind, el, "max"),
                 step=self._numeric_bound(el, "step"),
                 data_type=self._data_type(el),
                 # A browser shows a disabled widget greyed out; AppTest rejects a write to one. The
@@ -802,7 +833,7 @@ class AppTestRuntime:
             widgets=widgets,
             outputs=outputs,
             session_state=self._session_state(),
-            exception=self._exception(),
+            exception=self.app_exception(),
         )
 
     @classmethod
@@ -1099,7 +1130,7 @@ class AppTestRuntime:
         except Exception:
             return {}
 
-    def _exception(self) -> Optional[str]:
+    def app_exception(self) -> Optional[str]:
         """The app's *uncaught* exception, if it crashed — not every exception it displays.
 
         Streamlit renders a deliberate ``st.exception(e)`` and an uncaught crash as the SAME
@@ -1149,6 +1180,12 @@ class AppTestRuntime:
             return
         coerced = self._coerce(kind, value, el)
         form = self._form_id(el)
+        if kind in BUTTON_GROUP_KINDS and coerced is None and el.proto.required:
+            held = self._pending_forms.get(form, {})
+            if held.get(self._widget_id(el), el.value) is not None:
+                raise RuntimeError_(
+                    f"{kind} {identifier!r} cannot be set to null: a selection is required."
+                )
         if form:
             if coerced is not None:  # a null on a form field is held as-is, like any other value
                 self._validate_all(kind, identifier, el, coerced)
@@ -1230,7 +1267,7 @@ class AppTestRuntime:
             return  # already null — an agent echoing back the reported value; nothing to change
         self._set(kind, el, None)
         try:
-            self._run_script()
+            self._run_script(clear_groups=[el] if kind in BUTTON_GROUP_KINDS else [])
         except Exception as e:
             self._rollback(identifier, prior)
             raise RuntimeError_(
@@ -1244,14 +1281,9 @@ class AppTestRuntime:
             options = list(getattr(el, "options", []) or [])
             hint = f" Choose one of {options}." if options else ""
             if kind in BUTTON_GROUP_KINDS:
-                # Not the placeholder story the generic message tells: a pills/segmented_control
-                # legitimately starts with no selection, so it may well have been created without a
-                # default — AppTest simply offers no way back, since set_value(None) is a silent
-                # no-op on it. Say what's actually true, and point at the route that does work.
-                clear = " A multi-select is cleared with []." if isinstance(prior, list) else ""
                 raise RuntimeError_(
-                    f"{kind} {identifier!r} cannot be set to null: AppTest offers no way to "
-                    f"deselect it once a selection is made.{hint}{clear}"
+                    f"{kind} {identifier!r} cannot be set to null: a selection remained "
+                    f"after the app reran.{hint}"
                 )
             raise RuntimeError_(
                 f"{kind} {identifier!r} cannot be set to null: it has no no-value state (it was not "
@@ -1433,6 +1465,7 @@ class AppTestRuntime:
             raise RuntimeError_(f"{identifier!r} is not a button")
         form = self._form_id(el)
         held = self._pending_forms.pop(form, {}) if form else {}
+        clear_groups = []
         if held:
             # A submit sends its form's held field values in the SAME rerun as the click (see
             # _hold_for_submit). The fields are found by widget id, which is stable across reruns.
@@ -1443,8 +1476,10 @@ class AppTestRuntime:
                         self._table_edits[self._state_key(w)] = held[wid]
                     else:
                         self._set(k, w, held[wid])
+                        if k in BUTTON_GROUP_KINDS and held[wid] is None:
+                            clear_groups.append(w)
         el.click()
-        self._run_script()
+        self._run_script(clear_groups=clear_groups)
         if form and self._clears_on_submit(form):
             self._clear_form(form)
 
@@ -1636,18 +1671,22 @@ class AppTestRuntime:
         before it is written. AppTest silently resets an out-of-range value to the default
         (run() does not raise), so the rollback net never fires — it must be caught up front.
 
-        The bounds are read through _numeric_bound, the same accessor the advertised schema uses,
+        The bounds are read through _value_bound, the same accessor the advertised schema uses,
         and shown with _display. Reading el.min directly made the message say "maximum is 120.0"
         under a schema advertising the integer 120 (#182), and repr() showed a date bound as
         datetime.date(2026, 1, 31) rather than the ISO string a caller sends (#145)."""
         if kind not in ("number_input", "slider", "date_input"):
             return
-        lo, hi = cls._numeric_bound(el, "min"), cls._numeric_bound(el, "max")
+        lo, hi = cls._value_bound(kind, el, "min"), cls._value_bound(kind, el, "max")
         if lo is None and hi is None:
             return
         for v in (value if isinstance(value, (list, tuple)) else (value,)):
+            # Temporal sliders use the app's timezone but compare the wall-clock value.
+            comparable = (v.replace(tzinfo=None) if kind == "slider"
+                          and isinstance(v, (datetime.datetime, datetime.time)) else v)
             try:
-                below, above = (lo is not None and v < lo), (hi is not None and v > hi)
+                below = lo is not None and comparable < lo
+                above = hi is not None and comparable > hi
             except TypeError:
                 return  # value not comparable to the bounds — leave it to _coerce/AppTest
             if below:
@@ -1784,6 +1823,18 @@ class AppTestRuntime:
             ) from None
 
     @staticmethod
+    def _to_slider_temporal(data_type: str, value: Any) -> Any:
+        expected = _SLIDER_TEMPORAL_TYPES[data_type]
+        if type(value) is expected:
+            return value
+        if isinstance(value, str):
+            try:
+                return expected.fromisoformat(value)
+            except ValueError:
+                pass
+        raise RuntimeError_(f"{value!r} is not a valid ISO {data_type.lower()} for slider")
+
+    @staticmethod
     def _to_number(kind: str, value: Any) -> Any:
         if not isinstance(value, str):
             return value  # a non-number is left for _validate_number to reject with a useful message
@@ -1823,6 +1874,10 @@ class AppTestRuntime:
             return cls._to_date(value)
         if kind == "time_input":
             return cls._to_time(value)
+        if kind == "slider" and (data_type := cls._data_type(el)) in _SLIDER_TEMPORAL_TYPES:
+            if isinstance(value, (list, tuple)):
+                return [cls._to_slider_temporal(data_type, v) for v in value]
+            return cls._to_slider_temporal(data_type, value)
         if kind in BUTTON_GROUP_KINDS:
             # A multi-select holds a list; a bare option means "select just this one" — the same
             # convention multiselect uses below. Single-select is left alone, so a list sent to one
