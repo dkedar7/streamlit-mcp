@@ -144,16 +144,13 @@ edits are held until the submit, like any other field, and `table` shows them as
     settable, so the round-trip still works.
 
 !!! note "Selection widgets (`pills`, `segmented_control`) and `feedback`"
-    A `pills`/`segmented_control` is single- or multi-select depending on its `selection_mode`,
-    and Streamlit exposes no flag for which — the **value's shape** is the signal, as it is for a
-    range widget. A single-select holds a bare option (or `null` before anything is chosen) and
-    advertises the option itself; a multi-select holds a list (`[]` when empty) and advertises an
-    array. Sending a bare option to a multi-select means "select just this one", as with
-    `multiselect`; a multi-select is cleared with `[]`.
+    The `selection_mode` of a `pills` or `segmented_control` determines the shape of its value.
+    A single-select holds a bare option or `null` when empty. Use
+    `set_widget(id, null)` to clear it. If the app sets `required=True`, you can change the
+    selection but cannot clear it once an option is selected.
 
-    Once a selection is made it **cannot be cleared with `null`** — Streamlit's testing API
-    silently ignores that, so `set_widget(id, null)` is rejected rather than reported as a success
-    that never happened. Select a different option, or send `[]` on a multi-select.
+    A multi-select holds a list and advertises an array. Sending a bare option means "select
+    just this one", as with `multiselect`. Send `[]` to clear a multi-select.
 
     An `st.feedback` rating is an **index into its scale** — `thumbs` is `0-1`, `faces` and
     `stars` are `0-4` — and it advertises those bounds. Out-of-range ratings are rejected up front

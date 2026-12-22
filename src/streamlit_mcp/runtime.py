@@ -409,7 +409,7 @@ class AppTestRuntime:
         # depends on the Streamlit version (1.58 drops it, 1.67 keeps it). See _edit_table.
         self._table_edits: dict[str, dict] = {}
 
-    def _run_script(self) -> None:
+    def _run_script(self, *, clear_groups=()) -> None:
         """Run the app, keeping its stdout output (tracebacks, print) off our stdout. Uses a
         generous timeout — AppTest's 3s default spuriously trips for a slow app or a loaded CI
         box; a real app run finishes in well under a second."""
@@ -418,7 +418,18 @@ class AppTestRuntime:
         with _stdout_to_stderr(), _seeded_run(
                 None if hasattr(self.at, "user") else self._user,
                 None if hasattr(self.at, "context") else self._context):
-            self.at.run(timeout=30)
+            # Older AppTest (including 1.58 and 1.64) reads the previous selection back
+            # immediately after ButtonGroup.set_value(None). Send the empty selection a
+            # browser sends in that case. set_value([]) would format [] as a single option.
+            stale_ids = {el.id for el in clear_groups if el.value is not None}
+            if stale_ids:
+                states = self.at._tree.get_widget_states()
+                for widget in states.widgets:
+                    if widget.id in stale_ids:
+                        del widget.string_array_value.data[:]
+                self.at._run(states, timeout=30)
+            else:
+                self.at.run(timeout=30)
 
     def run(self) -> None:
         self._run_script()
@@ -1149,6 +1160,12 @@ class AppTestRuntime:
             return
         coerced = self._coerce(kind, value, el)
         form = self._form_id(el)
+        if kind in BUTTON_GROUP_KINDS and coerced is None and el.proto.required:
+            held = self._pending_forms.get(form, {})
+            if held.get(self._widget_id(el), el.value) is not None:
+                raise RuntimeError_(
+                    f"{kind} {identifier!r} cannot be set to null: a selection is required."
+                )
         if form:
             if coerced is not None:  # a null on a form field is held as-is, like any other value
                 self._validate_all(kind, identifier, el, coerced)
@@ -1230,7 +1247,7 @@ class AppTestRuntime:
             return  # already null — an agent echoing back the reported value; nothing to change
         self._set(kind, el, None)
         try:
-            self._run_script()
+            self._run_script(clear_groups=[el] if kind in BUTTON_GROUP_KINDS else [])
         except Exception as e:
             self._rollback(identifier, prior)
             raise RuntimeError_(
@@ -1244,14 +1261,9 @@ class AppTestRuntime:
             options = list(getattr(el, "options", []) or [])
             hint = f" Choose one of {options}." if options else ""
             if kind in BUTTON_GROUP_KINDS:
-                # Not the placeholder story the generic message tells: a pills/segmented_control
-                # legitimately starts with no selection, so it may well have been created without a
-                # default — AppTest simply offers no way back, since set_value(None) is a silent
-                # no-op on it. Say what's actually true, and point at the route that does work.
-                clear = " A multi-select is cleared with []." if isinstance(prior, list) else ""
                 raise RuntimeError_(
-                    f"{kind} {identifier!r} cannot be set to null: AppTest offers no way to "
-                    f"deselect it once a selection is made.{hint}{clear}"
+                    f"{kind} {identifier!r} cannot be set to null: a selection remained "
+                    f"after the app reran.{hint}"
                 )
             raise RuntimeError_(
                 f"{kind} {identifier!r} cannot be set to null: it has no no-value state (it was not "
@@ -1433,6 +1445,7 @@ class AppTestRuntime:
             raise RuntimeError_(f"{identifier!r} is not a button")
         form = self._form_id(el)
         held = self._pending_forms.pop(form, {}) if form else {}
+        clear_groups = []
         if held:
             # A submit sends its form's held field values in the SAME rerun as the click (see
             # _hold_for_submit). The fields are found by widget id, which is stable across reruns.
@@ -1443,8 +1456,10 @@ class AppTestRuntime:
                         self._table_edits[self._state_key(w)] = held[wid]
                     else:
                         self._set(k, w, held[wid])
+                        if k in BUTTON_GROUP_KINDS and held[wid] is None:
+                            clear_groups.append(w)
         el.click()
-        self._run_script()
+        self._run_script(clear_groups=clear_groups)
         if form and self._clears_on_submit(form):
             self._clear_form(form)
 
