@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+Ten fixes contributed by @feiiiiii5, @Yurii201811, @xianjianlf2 and @rudra337-lgtm. Thank you.
+
+- **New:** MCP `set_widget` and `click` return `introduced_exception`, true when that action is what
+  crashed the app (#176, by @feiiiiii5 in #286).
+- **Fix:** date, time and datetime sliders take back the ISO values they report. Their bounds are
+  advertised in the same form, with the step as `step_microseconds` (#83, by @feiiiiii5 in #266).
+- **Fix:** an open `st.dialog` is included in widget lists, layout and output (#155, by @feiiiiii5
+  in #267).
+- **Fix:** `call` runs `--set` and `--click` in the order they are written (#131, by @feiiiiii5 in
+  #283). **Behavior change:** every `--set` used to run before any `--click`.
+- **Fix:** `call --tool` awaits an `async def` tool (#156, by @feiiiiii5 in #285) and returns the same
+  JSON types as MCP for sets and datetimes (#148, by @feiiiiii5 in #264).
+- **Fix:** single-select `pills` and `segmented_control` can be cleared with `null`, unless the app
+  sets `required=True` (#137, by @Yurii201811 in #262).
+- **Fix:** MCP `list_widgets` and `get_state` report the app's uncaught exception (#108, by
+  @xianjianlf2 in #116).
+- **Fix:** `inspect` says so when an app has no supported widgets, instead of printing nothing (#150,
+  by @rudra337-lgtm in #166).
+- **Docs:** which surfaces report unsupported widgets (#141, by @feiiiiii5 in #284).
+
 ## 0.27.0 (2026-12-22)
 
 - **New:** `check` calls each `@mcp_tool` with no arguments and fails one that raises (#287). A
