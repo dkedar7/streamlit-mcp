@@ -741,6 +741,56 @@ def adversarial_check(eng: Any, fresh: Callable[[], Any]) -> list[dict]:
     return rows
 
 
+def _required_params(func: Callable) -> list[str]:
+    """The parameters a call has to supply, which ``check`` has no value for."""
+    import inspect
+    try:
+        params = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return []
+    return [p.name for p in params if p.default is inspect.Parameter.empty
+            and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+
+
+def check_tools(eng: Any, writes: bool) -> list[dict]:
+    """Call each ``@mcp_tool`` with no arguments and fail it if the call raises (#287).
+
+    A read-only tool is called by default: its author declared it changes nothing. A write tool
+    runs the app's own code, side effects included, so it's called only when ``writes`` is set
+    (``check --click``, which already opts in to running the app's handlers). A tool with a
+    required parameter is skipped, since check would have to invent its value. Over MCP (``eng``
+    is an McpEngine) the call goes through the server, so FastMCP's serialization and its check of
+    the result against the tool's output schema apply too."""
+    import asyncio
+    import inspect
+
+    rows = []
+    for spec in registered_semantic_tools():
+        row = {"name": spec.name, "read_only": spec.read_only}
+        required = _required_params(spec.func)
+        if required:
+            rows.append({**row, "status": "skip", "detail": "takes required argument(s) "
+                         f"{', '.join(required)}, which check can't invent"})
+            continue
+        if not spec.read_only and not writes:
+            rows.append({**row, "status": "skip",
+                         "detail": "write tool (not declared read_only; --click calls it)"})
+            continue
+        try:
+            if isinstance(eng, McpEngine):
+                eng.call_tool(spec.name, {})
+            else:
+                result = spec.func()
+                if inspect.isawaitable(result):  # an async tool raises only when awaited
+                    asyncio.run(result)
+        except Exception as e:
+            first = (str(e).strip().splitlines() or [""])[0]  # a schema error runs to many lines
+            rows.append({**row, "status": "fail", "detail": f"raised {type(e).__name__}: {first}"})
+            continue
+        rows.append({**row, "status": "pass", "detail": None})
+    return rows
+
+
 CORE_TOOLS = ("list_widgets", "get_layout", "set_widget", "click", "read_output", "get_state")
 
 
@@ -911,6 +961,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         exception = eng.read_output().get("exception")
         results = check_app(eng, fresh if args.click else None)
         adversarial = adversarial_check(eng, fresh) if args.adversarial else []
+        tools = check_tools(eng, writes=args.click)
     except Exception as e:
         print(str(e), file=sys.stderr)
         return 1
@@ -923,6 +974,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     protocol_failed = any(r["status"] == "fail" for r in protocol)
     adv_failed = [r for r in adversarial if r["status"] == "fail"]
     adv_probed = [r for r in adversarial if r["status"] != "skip"]
+    tools_failed = [r for r in tools if r["status"] == "fail"]
+    tools_called = [r for r in tools if r["status"] != "skip"]
     via = " over MCP" if args.mcp else ""
     if args.json:
         out = {"results": results, "checked": len(checked), "failed": len(failed),
@@ -931,6 +984,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             out["protocol"] = protocol
         if args.adversarial:
             out["adversarial"] = adversarial
+        out["tools"] = tools
         print(json.dumps(out, indent=2, default=str))
     else:
         for r in protocol:
@@ -945,6 +999,13 @@ def cmd_check(args: argparse.Namespace) -> int:
             if r["detail"]:
                 line += f"  {r['detail']}"
             print(line)
+        for r in tools:
+            if r["status"] == "skip" and not args.all:
+                continue
+            line = f"  {'mcp_tool':<13} {r['name']:<14} {r['status'].upper()}"
+            if r["detail"]:
+                line += f"  {r['detail']}"
+            print(line)
         if exception:
             print(f"  exception: {exception}")
         if failed:
@@ -955,6 +1016,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"All {len(checked)} checked widgets pass{via}, buttons included.")
         else:
             print(f"All {len(checked)} settable widgets accept the value they report{via}.")
+        if tools_failed:
+            print(f"{len(tools_failed)} of {len(tools_called)} called @mcp_tool tools "
+                  f"raised{via}.")
+        elif tools_called:
+            print(f"All {len(tools_called)} called @mcp_tool tools return without error{via}.")
         if protocol_failed:
             print("The MCP handshake check failed.")
         if args.adversarial:
@@ -970,7 +1036,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             else:
                 print(f"All {len(adv_probed)} probed widgets reject every out-of-domain "
                       f"value{via}.")
-    return 1 if failed or exception or protocol_failed or adv_failed else 0
+    return 1 if failed or exception or protocol_failed or adv_failed or tools_failed else 0
 
 
 # --------------------------------------------------------------------- parser
@@ -1092,8 +1158,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="also list the widgets it skips (buttons, disabled widgets)")
     p_check.add_argument("--click", action="store_true",
                          help="also click each button and form submit, each in a fresh session, "
-                              "and fail if that makes the app raise. Clicks run the app's "
-                              "handlers, side effects included")
+                              "and fail if that makes the app raise; and call each write "
+                              "@mcp_tool (read-only ones are always called). Clicks and write "
+                              "tools run the app's handlers, side effects included")
     p_check.add_argument("--adversarial", action="store_true",
                          help="also send each widget values outside what it advertises (off the "
                               "step grid, out of range, an unknown option, a duplicate member, "
