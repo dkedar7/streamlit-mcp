@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.0 (2026-12-24)
 
 Ten fixes contributed by @feiiiiii5, @Yurii201811, @xianjianlf2 and @rudra337-lgtm. Thank you.
 
@@ -21,6 +21,8 @@ Ten fixes contributed by @feiiiiii5, @Yurii201811, @xianjianlf2 and @rudra337-lg
 - **Fix:** `inspect` says so when an app has no supported widgets, instead of printing nothing (#150,
   by @rudra337-lgtm in #166).
 - **Docs:** which surfaces report unsupported widgets (#141, by @feiiiiii5 in #284).
+- **Docs:** Known limitations now names multipage apps (#115), file uploads (#120) and the
+  local-file model (#291).
 
 ## 0.27.0 (2026-12-22)
 

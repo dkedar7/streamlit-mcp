@@ -191,6 +191,13 @@ non-zero on an app exception (for CI/scripts).
 
 ## Known limitations
 
+- **Multipage apps.** In an `st.navigation` app only the landing page is visible: its widgets and
+  output are reported, but nothing says other pages exist and there is no way to switch to one
+  (#115).
+- **File uploads.** `st.file_uploader` is listed under `unsupported` and can't be set (#120).
+- **Local app file.** streamlit-mcp runs the app's `.py` file itself; it doesn't connect to an app
+  that is already running or deployed. For those, or for the cases above, a browser-driving MCP
+  server is the alternative.
 - **Sessions.** Calls on one client session are serialized, so a second call waits for the first
   rather than interleaving its rerun; different sessions run in parallel. A long-running HTTP/SSE
   server keeps every client's session until restarted unless you bound it:
