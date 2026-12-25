@@ -92,8 +92,18 @@ The app path must be absolute, because the client starts the server from its own
 `streamlit-mcp config app.py` prints the block above with the path filled in
 (`--client claude-code` prints the `claude mcp add` line, `--client vscode` the VS Code block).
 
-`uvx` runs the published package with no prior install. stdio (the default) is the right
-transport for local clients.
+`uvx` runs the published package with no prior install, in an environment of its own: it has
+Streamlit and its dependencies, but not the other packages your app imports (plotly, say). An app
+that imports one loads with zero widgets and `No module named ...`. Either add each package to
+uvx's environment, or launch the `streamlit-mcp` installed in your app's own environment:
+
+```bash
+streamlit-mcp config app.py --with plotly   # uvx --with plotly streamlit-mcp serve ...
+streamlit-mcp config app.py --local         # /path/to/your/venv/bin/streamlit-mcp serve ...
+```
+
+`config` prints a note on stderr when the app imports a package uvx's environment won't have.
+stdio (the default) is the right transport for local clients.
 
 ## Tools exposed to agents
 

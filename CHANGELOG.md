@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.29.0 (2026-12-25)
+
+- **New:** `config --with PKG` adds a package to uvx's environment (`uvx --with PKG
+  streamlit-mcp serve ...`), and `config --local` launches the `streamlit-mcp` installed in the
+  current environment instead of uvx (#292). The default `uvx streamlit-mcp` runs in an isolated
+  environment without the app's own packages, so an app importing plotly (say) loaded with zero
+  widgets over MCP while `check --mcp` passed locally. `config` now prints a note on stderr
+  naming each package the app imports that uvx's environment won't have. The README explains
+  both forms beside the client configs.
+
 ## 0.28.0 (2026-12-24)
 
 Ten fixes contributed by @feiiiiii5, @Yurii201811, @xianjianlf2 and @rudra337-lgtm. Thank you.
