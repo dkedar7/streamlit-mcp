@@ -310,6 +310,80 @@ def _client_url(host: str, port: int, transport: str) -> str:
     return client_url(host, port, "mcp" if transport == "http" else "sse")
 
 
+def _local_executable() -> Optional[str]:
+    """This environment's ``streamlit-mcp`` script, beside the running interpreter."""
+    import shutil
+    here = Path(sys.executable).parent / ("streamlit-mcp.exe" if os.name == "nt" else "streamlit-mcp")
+    if here.is_file():
+        return str(here)
+    return shutil.which("streamlit-mcp")
+
+
+def _launcher(args: argparse.Namespace) -> list[str]:
+    """The command a client runs to start streamlit-mcp: uvx (with any --with packages), or,
+    with --local, this environment's own executable, which sees the app's packages (#292)."""
+    if args.local:
+        exe = _local_executable()
+        if exe is None:
+            raise ValueError("--local: can't find a streamlit-mcp executable in this environment")
+        return [exe]
+    argv = ["uvx"]
+    for pkg in args.with_packages or []:
+        argv += ["--with", pkg]
+    return argv + ["streamlit-mcp"]
+
+
+def _uvx_missing(app: Path) -> list[str]:
+    """Distributions the app imports that uvx's environment won't have: a top-level import that
+    isn't the standard library and that streamlit-mcp's own dependencies don't provide. Named by
+    the distribution installed here, so the hint can say ``--with <name>``. Best-effort."""
+    import ast
+    import importlib.metadata as md
+    import re as _re
+
+    try:
+        tree = ast.parse(app.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return []
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            mods.add(node.module.split(".")[0])
+    mods -= set(sys.stdlib_module_names)
+    # The app's own sibling modules load from its folder, so uvx finds them.
+    mods = {m for m in mods if not (app.parent / f"{m}.py").exists()
+            and not (app.parent / m).is_dir()}
+    provided, todo = set(), ["streamlit-mcp"]
+    while todo:  # streamlit-mcp's dependency closure, as installed here
+        name = norm_pkg(todo.pop())
+        if name in provided:
+            continue
+        provided.add(name)
+        try:
+            reqs = md.requires(name) or []
+        except md.PackageNotFoundError:
+            continue
+        for r in reqs:
+            if "extra ==" in r:
+                continue
+            m = _re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", r)
+            if m:
+                todo.append(m.group(0))
+    by_module = md.packages_distributions()
+    missing = []
+    for mod in sorted(mods):
+        dists = by_module.get(mod) or [mod]
+        if not any(norm_pkg(d) in provided for d in dists):
+            missing.append(dists[0])
+    return sorted(set(missing))
+
+
+def norm_pkg(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def cmd_config(args: argparse.Namespace) -> int:
     """Print ready-to-paste MCP client wiring for an app, with its path made absolute (#190).
 
@@ -327,12 +401,26 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(str(e), file=sys.stderr)
         return 1
     serve_argv = _serve_args(args, str(app))
+    try:
+        if args.local and args.with_packages:
+            raise ValueError("--with adds packages to uvx's environment; --local doesn't use uvx")
+        launch = _launcher(args)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    if not args.local:
+        missing = [d for d in _uvx_missing(app)
+                   if norm_pkg(d) not in {norm_pkg(w) for w in args.with_packages or []}]
+        if missing:
+            print(f"note: the app imports {', '.join(missing)}, which uvx's environment won't "
+                  f"have, so the server would load it with zero widgets. Add "
+                  f"{' '.join('--with ' + d for d in missing)}, or run config --local from the "
+                  f"app's own environment.", file=sys.stderr)
     if args.transport == "stdio":
         if args.client == "claude-code":
-            print(shlex.join(["claude", "mcp", "add", args.name, "--", "uvx", "streamlit-mcp",
-                              *serve_argv]))
+            print(shlex.join(["claude", "mcp", "add", args.name, "--", *launch, *serve_argv]))
             return 0
-        entry: dict = {"command": "uvx", "args": ["streamlit-mcp", *serve_argv]}
+        entry: dict = {"command": launch[0], "args": [*launch[1:], *serve_argv]}
     else:
         from .server import check_bind
         try:
@@ -341,7 +429,7 @@ def cmd_config(args: argparse.Namespace) -> int:
             print(str(e), file=sys.stderr)
             return 1
         # The client connects to a server you run yourself; print that command for reference.
-        print("# start the server with: " + shlex.join(["uvx", "streamlit-mcp", *serve_argv]),
+        print("# start the server with: " + shlex.join([*launch, *serve_argv]),
               file=sys.stderr)
         url = _client_url(args.host, args.port, args.transport)
         if args.client == "claude-desktop":
@@ -1143,6 +1231,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_config.add_argument("--transport", choices=["stdio", "http", "sse"], default="stdio")
     p_config.add_argument("--host", default="127.0.0.1")
     p_config.add_argument("--port", type=int, default=8000)
+    p_config.add_argument("--with", dest="with_packages", action="append", metavar="PKG",
+                          help="add a package the app imports to uvx's environment (repeatable); "
+                               "uvx runs streamlit-mcp in an environment of its own")
+    p_config.add_argument("--local", action="store_true",
+                          help="launch this environment's streamlit-mcp instead of uvx, so the "
+                               "server sees the packages installed here")
     _add_guard_flags(p_config, bearer=True)
     _add_user_flag(p_config)
     p_config.set_defaults(func=cmd_config)
