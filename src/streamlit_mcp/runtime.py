@@ -348,6 +348,7 @@ class WidgetSnapshot:
     # data_editor only: columns the app made read-only (disabled=[...] or column_config
     # disabled=True), which a browser user can't edit (#223).
     disabled_columns: Optional[list] = None
+    accept_new_options: bool = False
 
 
 @dataclass
@@ -784,6 +785,7 @@ class AppTestRuntime:
                 value=(self._editor_value(el, pending) if kind == "data_editor"
                        else pending.get(self._widget_id(el), getattr(el, "value", None))),
                 options=list(getattr(el, "options", []) or []) or None,
+                accept_new_options=bool(getattr(el, "accept_new_options", False)),
                 # A feedback widget carries no min/max of its own; its bounds are the option count
                 # implied by its style, so they're derived and advertised like any other range.
                 min=0 if kind == "feedback" else self._value_bound(kind, el, "min"),
@@ -1603,8 +1605,8 @@ class AppTestRuntime:
 
     @staticmethod
     def _validate_choice(kind: str, el, value: Any) -> None:
-        """Reject a selectbox/radio/select_slider/multiselect value that isn't an offered
-        option, before it is written to AppTest. Skipped when the widget exposes no options.
+        """Reject unsupported choices before writing to AppTest. Only a multiselect
+        with accept_new_options can take new strings through AppTest.
 
         Membership is compared on the *string form* of both sides. AppTest stringifies a widget's
         options (Streamlit formats them with ``str`` for the accessor) but reports its value in the
@@ -1616,11 +1618,12 @@ class AppTestRuntime:
         ``set_value("2")`` both land on the int ``2``), so both are accepted here."""
         options = list(getattr(el, "options", []) or [])
         choice_kinds = ("selectbox", "radio", "select_slider", "multiselect", *BUTTON_GROUP_KINDS)
-        if not options or kind not in choice_kinds:
+        accepts_new = kind in ("multiselect", "selectbox") and getattr(el, "accept_new_options", False)
+        if kind not in choice_kinds or (not options and not accepts_new):
             return
         offered = {str(o) for o in options}
         # multiselect carries a list of values; select_slider a single value OR a (lo, hi) range;
-        # selectbox/radio a single value. Every element must be an offered option — the range form
+        # selectbox/radio a single value. Check every member against the seeds — the range form
         # used to be skipped, so a bad handle silently reverted while reporting success (#33). A
         # pills/segmented_control is whichever shape its selection_mode makes it, so it follows the
         # value: a bad option reverts silently on a single-select, and is silently DROPPED from a
@@ -1631,6 +1634,15 @@ class AppTestRuntime:
         values = list(value) if many and isinstance(value, (list, tuple)) else [value]
         invalid = [v for v in values if str(v) not in offered]
         if not invalid:
+            return
+        if accepts_new:
+            if kind == "selectbox":
+                raise RuntimeError_(
+                    f"This selectbox accepts new options in the browser, but AppTest can only "
+                    f"select existing options: {options}"
+                )
+            if not all(isinstance(v, str) for v in invalid):
+                raise RuntimeError_("New multiselect options must be strings")
             return
         if not many:
             raise RuntimeError_(

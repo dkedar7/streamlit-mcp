@@ -73,6 +73,8 @@ def _identifier(w: WidgetSnapshot) -> str:
 
 def _constraints(w: WidgetSnapshot) -> dict:
     c: dict = {}
+    if w.accept_new_options:
+        c["accept_new_options"] = True
     if w.options is not None:
         c["options"] = list(w.options)
     # A select_slider's proto min/max/step/INT type count option INDICES, but set_widget takes the
@@ -260,7 +262,14 @@ def tool_schema_for(model: dict) -> dict:
     elif kind in ("selectbox", "radio", "select_slider"):
         value = _choice_value_schema(model, list(c.get("options", [])))
     elif kind == "multiselect":
-        value = {"type": "array", "items": _choice_value_schema(model, list(c.get("options", [])))}
+        items = _choice_value_schema(model, list(c.get("options", [])))
+        if c.get("accept_new_options"):
+            # Keep typed seed values alongside arbitrary new strings.
+            typed = [v for v in items["enum"] if not isinstance(v, str)]
+            items = {"type": "string"}
+            if typed:
+                items = {"anyOf": [items, {"enum": typed}]}
+        value = {"type": "array", "items": items}
     elif kind in BUTTON_GROUP_KINDS:
         # Same option semantics as a selectbox/multiselect; which of the two it is depends on the
         # widget's selection_mode, and the value's shape is the signal for that (see

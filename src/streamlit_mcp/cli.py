@@ -740,9 +740,13 @@ def adversarial_values(w: dict) -> list[tuple[Any, str]]:
         out.append(("red", "not a #RGB/#RRGGBB color"))
     elif isinstance(c.get("options"), list) and c["options"]:
         opts = c["options"]
-        if schema.get("type") == "array" and not pair:
-            out += [([opts[0], opts[0]], "a duplicate member"),
-                    ([NOT_AN_OPTION], "not one of the advertised options")]
+        array = schema.get("type") == "array" and not pair
+        if array:
+            out.append(([opts[0], opts[0]], "a duplicate member"))
+        if kind == "multiselect" and c.get("accept_new_options"):
+            return out  # An unlisted string is a valid new option.
+        if array:
+            out.append(([NOT_AN_OPTION], "not one of the advertised options"))
         elif pair:
             out.append(([opts[0], NOT_AN_OPTION], "not one of the advertised options"))
         else:
