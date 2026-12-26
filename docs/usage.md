@@ -216,7 +216,9 @@ streamlit-mcp call app.py --tool reset_all   # invoke it; --arg key=value passes
 An `--arg` value is JSON, like a `--set` value, falling back to a plain string when it isn't valid
 JSON. So `--arg n=5` passes the number `5`, exactly what an agent sends as `{"n": 5}`, and
 `--arg 'n="5"'` passes the string. For a parameter with no type annotation, that JSON value is what
-the function receives on both surfaces; annotate the parameter if the type matters.
+the function receives on both surfaces. For annotated parameters, both the CLI and MCP validate
+and convert arguments before calling the tool. For example, with `n: int`, `--arg 'n="5"'` gives the
+function the integer `5`. Both `--arg n=abc` and `--arg n=5.9` fail without running the function.
 
 A semantic tool counts as a write, so `--read-only` blocks it. Declare one that only reads with
 `@mcp_tool(read_only=True)`: it stays callable on a `--read-only` server, MCP clients see its
