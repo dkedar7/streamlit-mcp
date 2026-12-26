@@ -1122,13 +1122,18 @@ class AppTestRuntime:
     def _session_state(self) -> dict:
         ss = self.at.session_state
         try:
-            return dict(ss.filtered_state)
+            state = dict(ss.filtered_state)
         except AttributeError:
-            pass
-        try:  # fallback via explicit keys (iterating ss yields positions, not keys)
-            return {k: ss[k] for k in ss.keys()}
-        except Exception:
-            return {}
+            try:  # Iterating ss yields positions, not keys.
+                state = {k: ss[k] for k in ss.keys()}
+            except Exception:
+                return {}
+
+        # Streamlit includes implicit form submit button keys even in filtered_state.
+        return {
+            k: v for k, v in state.items()
+            if not (isinstance(k, str) and k.startswith("FormSubmitter:"))
+        }
 
     def app_exception(self) -> Optional[str]:
         """The app's *uncaught* exception, if it crashed — not every exception it displays.
