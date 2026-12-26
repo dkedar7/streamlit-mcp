@@ -93,18 +93,26 @@ def _context_info(context: dict):
 
 @contextlib.contextmanager
 def _seeded_run(user: Optional[dict], context: Optional[dict]):
-    """Make the AppTest run inside this block read ``user`` as st.user (#235) and ``context`` as
-    st.context (#239). Only needed where AppTest can't set them; None changes nothing."""
-    if user is None and context is None:
-        yield
-        return
+    """Seed st.user (#235) and st.context (#239) where needed and collect compile errors (#86)."""
+    from streamlit.runtime.scriptrunner import ScriptRunnerEvent
+
+    # Compilation stops before AppTest can render an exception element. The runner sends
+    # the error on its script thread, so capture this run's list on the calling thread.
+    errors: list[str] = []
+
+    def on_event(sender: Any, event: ScriptRunnerEvent, **data: Any) -> None:
+        if event is ScriptRunnerEvent.SCRIPT_STOPPED_WITH_COMPILE_ERROR:
+            error = data["exception"]
+            errors.append(f"{type(error).__name__}: {error}")
+
     _install_seeding_runner()
     _SEED_FOR_RUN.user = copy.deepcopy(user)
     _SEED_FOR_RUN.context = _context_info(context) if context is not None else None
+    _SEED_FOR_RUN.on_event = on_event
     try:
-        yield
+        yield errors
     finally:
-        _SEED_FOR_RUN.user = _SEED_FOR_RUN.context = None
+        _SEED_FOR_RUN.user = _SEED_FOR_RUN.context = _SEED_FOR_RUN.on_event = None
 
 
 def _install_seeding_runner() -> None:
@@ -124,6 +132,9 @@ def _install_seeding_runner() -> None:
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
+            on_event = getattr(_SEED_FOR_RUN, "on_event", None)
+            if on_event is not None:
+                self.on_event.connect(on_event)
             user = getattr(_SEED_FOR_RUN, "user", None)
             if user is not None:
                 self._user_info = copy.deepcopy(user)
@@ -402,6 +413,7 @@ class AppTestRuntime:
         if self._context is not None and hasattr(self.at, "context"):
             self.at.context = dict(self._context)
         self._started = False
+        self._compile_error: Optional[str] = None
         # Writes to st.form fields that are waiting for that form's submit click:
         # form id -> {widget id -> value}. See _hold_for_submit.
         self._pending_forms: dict[str, dict[str, Any]] = {}
@@ -418,7 +430,7 @@ class AppTestRuntime:
             self.at.session_state[state_key] = copy.deepcopy(edits)
         with _stdout_to_stderr(), _seeded_run(
                 None if hasattr(self.at, "user") else self._user,
-                None if hasattr(self.at, "context") else self._context):
+                None if hasattr(self.at, "context") else self._context) as compile_errors:
             # Older AppTest (including 1.58 and 1.64) reads the previous selection back
             # immediately after ButtonGroup.set_value(None). Send the empty selection a
             # browser sends in that case. set_value([]) would format [] as a single option.
@@ -431,6 +443,7 @@ class AppTestRuntime:
                 self.at._run(states, timeout=30)
             else:
                 self.at.run(timeout=30)
+        self._compile_error = compile_errors[-1] if compile_errors else None
 
     def run(self) -> None:
         self._run_script()
@@ -1152,6 +1165,8 @@ class AppTestRuntime:
         crash would break the guarantee #27/#58/#64 exist to give, where over-reporting is only
         noisy — so the ambiguity is resolved toward reporting, deliberately.
         """
+        if self._compile_error is not None:
+            return self._compile_error
         exc = getattr(self.at, "exception", None)
         if not exc:
             return None
