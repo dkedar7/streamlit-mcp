@@ -333,10 +333,26 @@ def _launcher(args: argparse.Namespace) -> list[str]:
     return argv + ["streamlit-mcp"]
 
 
-def _uvx_missing(app: Path) -> list[str]:
+# Import names whose PyPI distribution is named differently, for a package that isn't installed
+# where config runs (when it is, its installed metadata gives the name). `--with sklearn` would
+# install a deprecated stub and `--with cv2` nothing at all (#292).
+PYPI_NAMES = {
+    "sklearn": "scikit-learn", "cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml",
+    "bs4": "beautifulsoup4", "skimage": "scikit-image", "dateutil": "python-dateutil",
+    "dotenv": "python-dotenv", "docx": "python-docx", "pptx": "python-pptx",
+    "fitz": "pymupdf", "Crypto": "pycryptodome", "jwt": "pyjwt", "serial": "pyserial",
+    "zmq": "pyzmq", "git": "gitpython", "OpenSSL": "pyopenssl", "magic": "python-magic",
+    "attr": "attrs", "MySQLdb": "mysqlclient",
+    "psycopg2": "psycopg2-binary", "osgeo": "gdal", "Levenshtein": "levenshtein",
+}
+
+
+def _uvx_missing(app: Path) -> list[tuple[str, bool]]:
     """Distributions the app imports that uvx's environment won't have: a top-level import that
     isn't the standard library and that streamlit-mcp's own dependencies don't provide. Named by
-    the distribution installed here, so the hint can say ``--with <name>``. Best-effort."""
+    the distribution installed here, so the hint can say ``--with <name>``. Best-effort: each
+    entry is ``(name, guessed)``, guessed when the package isn't installed here and isn't in
+    PYPI_NAMES, so its name is only the import name."""
     import ast
     import importlib.metadata as md
     import re as _re
@@ -374,10 +390,14 @@ def _uvx_missing(app: Path) -> list[str]:
     by_module = md.packages_distributions()
     missing = []
     for mod in sorted(mods):
-        dists = by_module.get(mod) or [mod]
-        if not any(norm_pkg(d) in provided for d in dists):
-            missing.append(dists[0])
-    return sorted(set(missing))
+        dists = by_module.get(mod)
+        if dists is None:  # not installed here (or not mapped, like an editable install)
+            known = PYPI_NAMES.get(mod)
+            if norm_pkg(known or mod) not in provided:
+                missing.append((known or mod, known is None))
+        elif not any(norm_pkg(d) in provided for d in dists):
+            missing.append((dists[0], False))
+    return sorted(set(missing), key=lambda m: m[0].lower())
 
 
 def norm_pkg(name: str) -> str:
@@ -409,13 +429,20 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(str(e), file=sys.stderr)
         return 1
     if not args.local:
-        missing = [d for d in _uvx_missing(app)
-                   if norm_pkg(d) not in {norm_pkg(w) for w in args.with_packages or []}]
-        if missing:
-            print(f"note: the app imports {', '.join(missing)}, which uvx's environment won't "
-                  f"have, so the server would load it with zero widgets. Add "
-                  f"{' '.join('--with ' + d for d in missing)}, or run config --local from the "
-                  f"app's own environment.", file=sys.stderr)
+        given = {norm_pkg(w) for w in args.with_packages or []}
+        found = [(d, g) for d, g in _uvx_missing(app) if norm_pkg(d) not in given]
+        if found:
+            names = [d for d, _ in found]
+            guessed = [d for d, g in found if g]
+            note = (f"note: the app imports {', '.join(names)}, which uvx's environment won't "
+                    f"have, so the server would load it with zero widgets. Add "
+                    f"{' '.join('--with ' + d for d in names)}, or run config --local from the "
+                    f"app's own environment.")
+            if guessed:
+                note += (f" {', '.join(guessed)} {'is' if len(guessed) == 1 else 'are'} not "
+                         f"installed here, so the name is the import name; the PyPI package "
+                         f"may be named differently.")
+            print(note, file=sys.stderr)
     if args.transport == "stdio":
         if args.client == "claude-code":
             print(shlex.join(["claude", "mcp", "add", args.name, "--", *launch, *serve_argv]))
