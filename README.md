@@ -102,7 +102,8 @@ streamlit-mcp config app.py --with plotly   # uvx --with plotly streamlit-mcp se
 streamlit-mcp config app.py --local         # /path/to/your/venv/bin/streamlit-mcp serve ...
 ```
 
-`config` prints a note on stderr when the app imports a package uvx's environment won't have.
+`config` prints a note on stderr when the app imports a package uvx's environment won't have,
+with its PyPI name (`scikit-learn` for `import sklearn`) when it can tell.
 stdio (the default) is the right transport for local clients.
 
 ## Tools exposed to agents
@@ -221,6 +222,10 @@ non-zero on an app exception (for CI/scripts).
   as kind `chart`, with a one-line summary and the plotted records in `data` (up to 200 points).
   `st.plotly_chart` is a `chart` too, for its scatter, line and bar traces. Pyplot, maps, images
   and media are not captured.
+- **Tables are text.** A `dataframe` or `table` output is pandas' printed form, so a frame over
+  60 rows shows its first and last 5 (`..` between), and a wide one drops its middle columns
+  (`...`). The `[N rows x M columns]` footer gives the full shape, but no call returns the hidden
+  rows; structured table records are tracked in #132. A chart's `data` carries up to 200 points.
 
 ## License
 

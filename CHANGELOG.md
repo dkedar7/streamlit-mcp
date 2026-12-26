@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.1 (2026-12-26)
+
+- **Fix:** `config`'s note no longer suggests `--with sklearn` or `--with cv2` when the package
+  isn't installed where `config` runs, as under `uvx streamlit-mcp config` (#292). Common import
+  names map to their PyPI package (`scikit-learn`, `opencv-python`, `pyyaml`, `beautifulsoup4`,
+  ...), and a name that is only the import name is flagged as possibly different on PyPI.
+- **Docs:** Known limitations says a `dataframe`/`table` output is pandas' printed form, so a frame
+  over 60 rows or a wide one loses its middle, and no call returns the hidden rows (#292, #132).
+
 ## 0.29.0 (2026-12-25)
 
 - **New:** `config --with PKG` adds a package to uvx's environment (`uvx --with PKG

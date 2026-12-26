@@ -88,6 +88,27 @@ def test_uvx_missing_names_an_uninstalled_module_as_is():
     with tempfile.TemporaryDirectory() as d:
         app = Path(d) / "a.py"
         app.write_text("import not_a_real_pkg_287\nimport pytest\n", encoding="utf-8")
-        assert _uvx_missing(app) == ["not_a_real_pkg_287", "pytest"]
+        assert _uvx_missing(app) == [("not_a_real_pkg_287", True), ("pytest", False)]
         app.write_text("this is not python (", encoding="utf-8")
         assert _uvx_missing(app) == []  # best-effort: an unparsable app gets no note
+
+
+def test_an_uninstalled_package_gets_its_pypi_name(monkeypatch, tmp_path, capsys):
+    # As under `uvx streamlit-mcp config`: sklearn and cv2 aren't installed where config runs.
+    import importlib.metadata as md
+    real = md.packages_distributions()
+    monkeypatch.setattr(md, "packages_distributions",
+                        lambda: {k: v for k, v in real.items() if k not in ("sklearn", "cv2")})
+    app = _app(tmp_path, "import streamlit as st, sklearn, cv2\nimport mysterypkg_292\n")
+    assert _uvx_missing(app) == [("mysterypkg_292", True), ("opencv-python", False),
+                                 ("scikit-learn", False)]
+    rc, out, err = _config(capsys, str(app))
+    assert rc == 0
+    assert "--with opencv-python" in err and "--with scikit-learn" in err
+    assert "--with sklearn" not in err and "--with cv2" not in err
+    assert "mysterypkg_292 is not installed here" in err and "named differently" in err
+
+
+def test_no_guess_caveat_when_every_name_is_known(tmp_path, capsys):
+    rc, out, err = _config(capsys, str(_app(tmp_path, NEEDS_PYTEST)))
+    assert "--with pytest" in err and "named differently" not in err
