@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.2 (2026-12-27)
+
+- **Docs:** the README's `@mcp_tool` example is now a typed calculator that the app's own button
+  shares, with `Field` bounds FastMCP enforces over MCP, in place of a `reset_all` that took no
+  arguments and reset nothing (#291). The section opens with when to use it: widgets for
+  exploring, `@mcp_tool` for the action an agent repeats.
+
 ## 0.29.1 (2026-12-26)
 
 - **Fix:** `config`'s note no longer suggests `--with sklearn` or `--with cv2` when the package

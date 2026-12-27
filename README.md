@@ -149,26 +149,41 @@ widgets. The layout views find them in the sidebar as well as inside columns, ta
 
 ## Custom semantic tools
 
-Beyond the per-widget tools, expose a higher-level named action by decorating a function with
-`@mcp_tool` in your app file:
+Widgets are for exploring an app; `@mcp_tool` is for the action an agent repeats. Decorate a
+function in your app file and an agent calls it in one step, with typed arguments, instead of
+setting each widget and clicking. Share the function with the app's own button so the two can't
+drift apart:
 
 ```python
+from typing import Annotated
+
 import streamlit as st
+from pydantic import Field  # installed with streamlit-mcp (FastMCP uses it)
 from streamlit_mcp import mcp_tool
 
-@mcp_tool
-def reset_all():
-    """Reset everything to defaults."""
-    return {"ok": True}
 
-st.text_input("Name")
+@mcp_tool(read_only=True)
+def charging_cost(kwh: Annotated[float, Field(gt=0, le=200)],
+                  price_per_kwh: Annotated[float, Field(ge=0)] = 0.15) -> float:
+    """Dollars to charge `kwh` kilowatt-hours at `price_per_kwh`."""
+    return round(kwh * price_per_kwh, 2)
+
+
+kwh = st.number_input("kWh", min_value=0.1, max_value=200.0, value=50.0)
+price = st.number_input("Price per kWh", min_value=0.0, value=0.15)
+if st.button("Calculate"):
+    st.metric("Cost", f"${charging_cost(kwh, price):.2f}")
 ```
 
-`streamlit-mcp serve app.py` loads the app and exposes `reset_all` over MCP alongside the widget
-tools. The decorated function is called directly (it isn't a widget), so keep it self-contained.
-It's reachable from the CLI too (human ↔ agent parity): `streamlit-mcp inspect app.py` lists it and
-`streamlit-mcp call app.py --tool reset_all` invokes it. `--read-only` blocks semantic tools unless
-you declare one `@mcp_tool(read_only=True)`.
+`streamlit-mcp serve app.py` loads the app and exposes `charging_cost` over MCP alongside the
+widget tools: one call, `charging_cost(kwh=150, price_per_kwh=0.2)`, returns `30.0`, where the
+widgets take two sets and a click. The type hints become the tool's input schema, and over MCP
+FastMCP enforces them, so `kwh=416.7` is refused with a validation error. The decorated function
+is called directly (it isn't a widget), so keep it self-contained. It's reachable from the CLI too
+(human ↔ agent parity): `streamlit-mcp inspect app.py` lists it and
+`streamlit-mcp call app.py --mcp --tool charging_cost --arg kwh=150` invokes it as an agent would,
+bounds included (without `--mcp`, `call --tool` calls the function as is). `--read-only` blocks
+semantic tools unless you declare one `@mcp_tool(read_only=True)`, as here.
 
 ## Human ↔ agent parity
 
