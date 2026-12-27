@@ -187,30 +187,43 @@ edits are held until the submit, like any other field, and `table` shows them as
 
 ## Custom semantic tools
 
-Beyond the per-widget tools, expose a higher-level named action by decorating a function with
-`@mcp_tool` in your app file:
+Widgets are for exploring an app; `@mcp_tool` is for the action an agent repeats. Decorate a
+function in your app file and an agent calls it in one step, with typed arguments, instead of
+setting each widget and clicking. Share the function with the app's own button so the two can't
+drift apart:
 
 ```python
+from typing import Annotated
+
 import streamlit as st
+from pydantic import Field  # installed with streamlit-mcp (FastMCP uses it)
 from streamlit_mcp import mcp_tool
 
-@mcp_tool
-def reset_all():
-    """Reset everything to defaults."""
-    return {"ok": True}
 
-st.text_input("Name")
+@mcp_tool(read_only=True)
+def charging_cost(kwh: Annotated[float, Field(gt=0, le=200)],
+                  price_per_kwh: Annotated[float, Field(ge=0)] = 0.15) -> float:
+    """Dollars to charge `kwh` kilowatt-hours at `price_per_kwh`."""
+    return round(kwh * price_per_kwh, 2)
+
+
+kwh = st.number_input("kWh", min_value=0.1, max_value=200.0, value=50.0)
+price = st.number_input("Price per kWh", min_value=0.0, value=0.15)
+if st.button("Calculate"):
+    st.metric("Cost", f"${charging_cost(kwh, price):.2f}")
 ```
 
-`streamlit-mcp serve app.py` loads the app and exposes `reset_all` over MCP alongside the widget
-tools. The decorated function is called directly (it isn't a widget), so keep it self-contained.
+`streamlit-mcp serve app.py` loads the app and exposes `charging_cost` over MCP alongside the
+widget tools. Its type hints, `Field` bounds included, become the tool's input schema, which
+FastMCP enforces over MCP. The decorated function is called directly (it isn't a widget), so keep it self-contained.
 
 The CLI reaches it too (human ↔ agent parity): `inspect` lists registered tools, and `call --tool`
 invokes one:
 
 ```bash
-streamlit-mcp inspect app.py                 # ...lists reset_all under "tools:"
-streamlit-mcp call app.py --tool reset_all   # invoke it; --arg key=value passes arguments
+streamlit-mcp inspect app.py   # ...lists charging_cost under "tools:"
+streamlit-mcp call app.py --tool charging_cost --arg kwh=150         # call the function
+streamlit-mcp call app.py --mcp --tool charging_cost --arg kwh=150   # as an agent: bounds enforced
 ```
 
 An `--arg` value is JSON, like a `--set` value, falling back to a plain string when it isn't valid
