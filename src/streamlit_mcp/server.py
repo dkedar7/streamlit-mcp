@@ -20,7 +20,7 @@ except Exception:  # pragma: no cover - fastmcp without a Context export
 
 from . import __version__
 from .engine import Engine
-from .runtime import AppTestRuntime
+from .runtime import AppTestRuntime, reserve_stdio
 from .session import SessionManager
 
 TOOL_NAMES = (
@@ -316,6 +316,8 @@ def serve(app_path: str, transport: str = "stdio", host: str = "127.0.0.1",
     if transport in ("http", "sse"):
         auth = bearer_auth(guard)
         check_bind(transport, host, auth is not None)
+    else:
+        reserve_stdio(stdin=True)  # the JSON-RPC channel is ours alone
     _load_app_semantic_tools(app_path, user, context)
     mcp = build_server(app_path, guard=guard, auth=auth, session_ttl=session_ttl,
                        max_sessions=max_sessions, user=user, context=context)
