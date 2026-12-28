@@ -78,6 +78,12 @@ def resolve_bearer_token(args: argparse.Namespace) -> None:
     history; these read it from an environment variable or a file instead. Only one source may
     be given, and a named source that is missing or empty is an error, never "no auth". The
     token itself never appears in a message."""
+    literal = getattr(args, "bearer_token", None)
+    if literal is not None and not literal.strip():
+        # `--bearer-token "$TOKEN"` with TOKEN unset: refuse, as the env and file sources do,
+        # rather than start with no auth.
+        raise ValueError("--bearer-token is empty (an unset shell variable?): pass a token, "
+                         "or leave the flag off to run without one")
     env = getattr(args, "bearer_token_env", None)
     path = getattr(args, "bearer_token_file", None)
     given = [f for f, v in (("--bearer-token", getattr(args, "bearer_token", None)),
@@ -417,6 +423,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         # serve would refuse a malformed --user/--context; don't print a config for it
         parse_user(getattr(args, "user", None))
         parse_context(getattr(args, "context", None))
+        resolve_bearer_token(args)  # an empty --bearer-token would drop auth from the config
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
@@ -1336,6 +1343,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 def _cli() -> None:
     """Console-script entry point. Propagates the exit code — entry-point shims call the
     target and ignore its return value, so returning from main() would always exit 0."""
+    if not sys.stdout.isatty():  # piped output (--json, a client) stays ours alone (#292)
+        from .runtime import reserve_stdio
+        reserve_stdio()
     raise SystemExit(main())
 
 

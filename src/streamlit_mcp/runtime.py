@@ -38,6 +38,34 @@ def _stdout_to_stderr():
         sys.stdout = saved
 
 
+_RESERVED: set = set()
+
+
+def reserve_stdio(stdin: bool = False) -> None:
+    """Keep this process's real stdout (and, with ``stdin``, stdin) for our own output and input.
+    ``_stdout_to_stderr`` only swaps ``sys.stdout``; a subprocess the app starts inherits the real
+    fd 1, so its output lands in the CLI's ``--json`` or the stdio JSON-RPC channel. Without a
+    trailing newline it is glued to the next message, which an MCP client then drops. Its stdin
+    is the channel too under stdio serve: a child that reads stdin takes the client's bytes, and
+    on Windows starting a child at all stalls while the server is blocked reading that pipe.
+
+    So ``sys.stdout`` (``sys.stdin``) moves to a private duplicate of fd 1 (fd 0), fd 1 points at
+    stderr and fd 0 at the null device. Process-wide and one-way; calling it again is a no-op."""
+    if "out" not in _RESERVED:
+        sys.stdout.flush()
+        channel = os.dup(1)
+        os.dup2(2, 1)
+        sys.stdout = open(channel, "w", encoding="utf-8", errors="replace", closefd=True)
+        _RESERVED.add("out")
+    if stdin and "in" not in _RESERVED:
+        channel = os.dup(0)
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
+        sys.stdin = open(channel, "r", encoding="utf-8", closefd=True)
+        _RESERVED.add("in")
+
+
 # What the run starting on this thread should see as st.user and st.context, on a Streamlit whose
 # AppTest can't set them itself: before ~1.67 its runner hard-codes the user
 # {"email": "test@example.com"} and sends no context. Thread-local because a served app's sessions
@@ -388,7 +416,14 @@ class AppTestRuntime:
         elif app_path is not None:
             # AppTest.from_file resolves a relative path against ITS caller's file (this module,
             # in site-packages), not the working directory, so resolve it here (#91, #244).
-            self.at = AppTest.from_file(os.path.abspath(os.path.expanduser(app_path)))
+            path = os.path.abspath(os.path.expanduser(app_path))
+            if not os.path.isfile(path):
+                # Streamlit's own message says a relative path resolves against the caller's
+                # file, which isn't true here; say what is.
+                raise FileNotFoundError(f"App file not found at {path}. A relative path is "
+                                        f"resolved against the current directory, "
+                                        f"{os.getcwd()}.")
+            self.at = AppTest.from_file(path)
         else:
             raise ValueError("provide app_path or script")
         # What the app reads as st.user (#235). None keeps AppTest's own default test user. It

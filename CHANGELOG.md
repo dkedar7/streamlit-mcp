@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.29.3 (2026-12-28)
+
+- **Fix:** a subprocess the app starts can no longer write into the stdio MCP channel (#292).
+  Runs already sent `print()` to stderr, but a child process inherited the real stdout: output
+  without a trailing newline was glued to the next JSON-RPC message, the client dropped it, and
+  the session hung. Under `serve` over stdio the protocol now keeps private copies of stdin and
+  stdout, a child's stdout goes to stderr, and its stdin is the null device. That also fixes a
+  Windows stall in which any app that started a subprocess hung its call. The CLI's piped output
+  (`inspect --json` and the rest) is protected the same way.
+- **Fix:** `serve` and `config` refuse an empty `--bearer-token`, as `--bearer-token-env`
+  already did, instead of running without auth. `--bearer-token "$TOKEN"` with `TOKEN` unset
+  did that (#292).
+- **Fix:** a missing app file is reported with how a relative path resolves (against the
+  current directory), replacing Streamlit's hint about "the file that calls
+  AppTest.from_file()", which hasn't applied since 0.18.1 (#292).
+
 ## 0.29.2 (2026-12-27)
 
 - **Docs:** the README's `@mcp_tool` example is now a typed calculator that the app's own button
