@@ -1,3 +1,8 @@
+---
+title: Let an agent change a Streamlit app's layout
+description: How an AI agent can add components and rearrange a Streamlit app by setting the values its script branches on.
+---
+
 # Dynamic / agent-driven layout
 
 The agent never edits your script and there's no DOM to manipulate — it drives Streamlit's

@@ -1,3 +1,8 @@
+---
+title: Watch an AI agent use your Streamlit app live
+description: Let a person see an agent's changes to a Streamlit app in the browser as they happen, by adding one with block to the app.
+---
+
 # Live / human-in-the-loop
 
 streamlit-mcp drives apps **headlessly** — the agent gets the rendered element tree, and a human

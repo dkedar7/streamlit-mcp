@@ -1,3 +1,8 @@
+---
+title: Security and known limits
+description: "What to trust and what to lock down when you serve a Streamlit app over MCP: bearer tokens, redacted state, read-only mode, and what isn't supported."
+---
+
 # Security / trust model
 
 - **`app_path` is executed as trusted code** in the server process (that's how `AppTest` runs
