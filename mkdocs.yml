@@ -1,5 +1,5 @@
 site_name: streamlit-mcp
-site_description: Serve any Streamlit app as an MCP server — agents drive it natively, no browser.
+site_description: Serve any Streamlit app as an MCP server, so AI agents can use it without a browser.
 site_url: https://dkedar7.github.io/streamlit-mcp/
 repo_url: https://github.com/dkedar7/streamlit-mcp
 repo_name: dkedar7/streamlit-mcp
@@ -8,6 +8,7 @@ copyright: MIT-licensed · built with MkDocs Material
 
 theme:
   name: material
+  custom_dir: overrides
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
@@ -50,6 +51,8 @@ markdown_extensions:
       permalink: true
 
 extra:
+  # The picture a shared link shows (overrides/main.html).
+  share_image: https://dkedar7.github.io/streamlit-mcp/assets/demo-app.png
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/dkedar7/streamlit-mcp

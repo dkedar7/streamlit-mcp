@@ -1,3 +1,8 @@
+---
+title: Connect a Streamlit app to Claude or Cursor
+description: Add a Streamlit app to Claude Desktop, Claude Code or Cursor over MCP, see the tools an agent gets, add your own, and drive the app from a terminal.
+---
+
 # Usage
 
 ## Use it with an MCP client

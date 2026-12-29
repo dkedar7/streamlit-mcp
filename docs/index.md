@@ -1,3 +1,8 @@
+---
+title: "streamlit-mcp: let AI agents use your Streamlit app"
+description: Serve any Streamlit app as an MCP server, so an AI agent can read its widgets, set them, click buttons and see the result. No browser automation.
+---
+
 # streamlit-mcp
 
 **Serve any Streamlit app as an MCP server.** Agents introspect your app's widgets, set
