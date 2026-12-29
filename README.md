@@ -223,11 +223,15 @@ non-zero on an app exception (for CI/scripts).
 
 - **Multipage apps.** In an `st.navigation` app only the landing page is visible: its widgets and
   output are reported, but nothing says other pages exist and there is no way to switch to one
-  (#115).
-- **File uploads.** `st.file_uploader` is listed under `unsupported` and can't be set (#120).
+  (#115). Streamlit's own [agent API](https://docs.streamlit.io/develop/concepts/configuration/agent-api-mcp)
+  (1.67+, `streamlit run app.py --server.enableAgentApi true`) lists the pages and opens any of
+  them.
 - **Local app file.** streamlit-mcp runs the app's `.py` file itself; it doesn't connect to an app
-  that is already running or deployed. For those, or for the cases above, a browser-driving MCP
-  server is the alternative.
+  that is already running or deployed. Streamlit's agent API does, if the app was started with
+  that flag.
+- **File uploads.** `st.file_uploader` is listed under `unsupported` and can't be set (#120).
+  Streamlit's agent API can't set it either, so a browser-driving MCP server is the alternative
+  here.
 - **Sessions.** Calls on one client session are serialized, so a second call waits for the first
   rather than interleaving its rerun; different sessions run in parallel. A long-running HTTP/SSE
   server keeps every client's session until restarted unless you bound it:
