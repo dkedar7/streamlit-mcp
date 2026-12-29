@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.4 (2026-12-29)
+
+- **Docs:** Known limitations now points multipage apps and already-running apps to Streamlit's
+  own agent API, which lists and opens pages and attaches to a running app, instead of to a
+  browser MCP server (#292). File uploads still point to a browser server: the agent API can't
+  set `st.file_uploader` either. Checked on Streamlit 1.69.
+- **Docs:** publishes to PyPI the README comparison with Streamlit's agent API (#301), replacing
+  the old "fills the Streamlit gap" line (#292).
+
 ## 0.29.3 (2026-12-28)
 
 - **Fix:** a subprocess the app starts can no longer write into the stdio MCP channel (#292).
