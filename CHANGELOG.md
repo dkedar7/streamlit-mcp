@@ -1,7 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.31.0 (2026-12-30)
 
+- **New:** `check --probe` sends each widget the values it advertises (every option, both ends of a
+  range) and fails one that is refused, reads back differently or makes the app raise (#263).
+  Opt-in, because it fires the app's callbacks.
+- **Changed:** an app given by an absolute path, as in every MCP client config, runs in its own
+  folder, so its relative files and `.streamlit/secrets.toml` are found (#243, #245). A relative path
+  still runs in the current folder, as `streamlit run` does. `--cwd DIR` overrides both: use it if
+  you serve `/repo/src/app.py` and the app reads files from `/repo`.
+- **New:** a `get_server_config` tool tells the agent the server's limits: read-only, allow-list,
+  redacted keys (#241). An `@mcp_tool` can no longer use that name.
+- **New:** `serve --allow-set-user` adds a `set_user` tool, so one MCP session can test an app as
+  several users (#237). Off by default, because it lets the caller act as anyone.
+- **New:** a chart output's `fields` names the record keys for its x-axis, series and value (#233).
+- **Changed:** `call` prints `session_state` after the outputs, as its `--json` form, MCP and
+  `inspect --layout` already did (#149). `--state` alone still prints only the state.
+- **New:** releases are listed in the [MCP Registry](https://registry.modelcontextprotocol.io) (#290).
+- **Docs:** a page on [which server you need](https://dkedar7.github.io/streamlit-mcp/which-one/),
+  this one or Streamlit's own, and a roadmap that puts checking and testing apps first (#307).
 - **Fix:** a write that a browser user couldn't make is refused instead of being stored and reported
   as a success. This covers a repeated `multiselect`/`pills`/`segmented_control` member (#89, #122),
   more members than `max_selections`, which also made the widget disappear (#80), a slider between

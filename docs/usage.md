@@ -30,6 +30,20 @@ claude mcp add streamlit-mcp -- uvx streamlit-mcp serve /absolute/path/to/your/a
 `uvx` runs the published package with no prior install. stdio (the default) is the right
 transport for local clients.
 
+### Which folder the app runs in
+
+An app finds `open("data.csv")`, `.streamlit/secrets.toml` and `.streamlit/config.toml` through the
+working directory, and an MCP client starts the server from its own. So `serve`, `inspect`, `call`
+and `check` choose it from the app path:
+
+- **An absolute path** runs the app in its own folder.
+- **A relative path** keeps the current folder, as `streamlit run src/app.py` does.
+- **`--cwd DIR`** overrides both, for example `serve /repo/src/app.py --cwd /repo` for an app that
+  reads files from the repo root.
+
+`config` writes an absolute app path, and adds `--cwd` when you gave it a relative path from
+another folder, so the app finds the same files either way. `serve` prints the folder when it starts.
+
 ## Tools exposed to agents
 
 | Tool | What it does |
@@ -39,6 +53,7 @@ transport for local clients.
 | `click(identifier)` | click a button and rerun |
 | `read_output()` | the rendered element tree, agent-readable |
 | `get_state()` | the app's `session_state` |
+| `get_server_config()` | this server's limits: read-only, allow-list, redacted keys |
 
 MCP `set_widget` and `click` include an `introduced_exception` boolean. It is true
 only when the app had no reported exception before the action and reports one
@@ -261,7 +276,7 @@ The CLI calls the same engine an agent uses over MCP, so behavior matches exactl
 streamlit-mcp inspect app.py                 # print the widgets
 streamlit-mcp inspect app.py --layout --json # full layout (widgets, outputs, state, unsupported)
 streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
-streamlit-mcp call app.py --click "Save" --read --state # outputs and session_state together
+streamlit-mcp call app.py --click "Save" --state        # session_state only
 streamlit-mcp call app.py --read-only --set "Name=x"   # guardrail: blocked, exit 1
 streamlit-mcp call app.py --allow "Name" --set "Age=5"  # allow-list: 'Age' blocked, exit 1
 streamlit-mcp call app.py --redact access_token --state # that key is dropped from state
@@ -298,6 +313,24 @@ buttons are skipped (`--all` lists them, and disabled widgets). It exits 1 if a 
 the app raises, so it works as a CI step. `--json` prints `{results: [{identifier, kind, status,
 detail}], checked, failed, exception}`, and `--user`/`--context` work as for `inspect`.
 
+`--probe` also sends each widget the values it advertises: every option (20 spread over a longer
+list, and it says so), both ends of a number, date or range, on and off for a checkbox, and `null`
+where that's allowed. A widget fails when a value is refused, reads back as something else, or makes the app
+raise, so it finds the one region or month your app can't handle. It's opt-in because each value
+fires the widget's `on_change`, side effects included. Each widget starts in a fresh session.
+A callback that deliberately changes the value back is reported too. `st.data_editor` isn't
+probed. `--json` adds a `probe` list of `{identifier, kind, status, detail, probes}`, and it combines
+with `--mcp`.
+
+```text
+$ streamlit-mcp check app.py --probe
+  selectbox     Region         PASS
+All 1 settable widgets accept the value they report.
+Advertised values (--probe):
+  selectbox     Region         FAIL  'west' made the app raise: 'no west data'
+1 of 1 probed widgets fail on a value they advertise.
+```
+
 `--click` also clicks each enabled button and form submit button, each in a fresh session, so a
 form submits its fields' reported values. A click fails when it's refused or makes the app raise.
 It's opt-in because a click runs the app's handler, side effects included: an email sent, a row
@@ -319,7 +352,7 @@ lists the skipped ones.
 check over the MCP protocol instead: FastMCP's in-memory client connects to the server `serve`
 builds, so every call goes through JSON-RPC, FastMCP's argument validation and its result
 serialization, as an agent's calls do. No subprocess, no port. It first checks the handshake:
-`initialize` reports this streamlit-mcp version, and `list_tools` advertises the six core tools
+`initialize` reports this streamlit-mcp version, and `list_tools` advertises the core tools
 and every `@mcp_tool` in the app, with `readOnlyHint` on the read-only ones. A server that
 can't be built (an `@mcp_tool` FastMCP can't register, say) fails here the way `serve` would.
 `--json` adds a `protocol` list of `{check, status, detail}`. It combines with `--click`, each
@@ -408,11 +441,16 @@ to start the server on stderr.
 `serve` prints its effective posture to stderr when it starts:
 
 ```
-streamlit-mcp 0.12.0 (streamlit 1.67.0)  serving /abs/path/app.py
+streamlit-mcp 0.31.0 (streamlit 1.69.0)  serving /abs/path/app.py
+  runs in:    /abs/path
   transport:  http  http://127.0.0.1:8000/mcp   health: http://127.0.0.1:8000/health
   auth:       bearer token required
   guardrails: read-only; redacting: access_token
 ```
+
+An agent gets the same limits from the `get_server_config` tool: `read_only`, `allow_list` (`null` when
+there's none), `redacted_keys`, the *names* of the `--user` and `--context` keys, and whether
+`set_user` is available. It never returns their values or the bearer token.
 
 A `--set` value is JSON-parsed for typed widgets (so `Age=5` is a number, `Tags=["a","b"]` a
 list, `Agree=true` a boolean), but for a `text_input`/`text_area` it's stored **literally** — so

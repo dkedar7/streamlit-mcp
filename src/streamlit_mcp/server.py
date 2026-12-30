@@ -127,7 +127,8 @@ def startup_status(app_path: str, transport: str, host: str, port: int,
     if context is not None:  # key names only, like --user
         lines.append(f"  st.context: set by --context ({', '.join(sorted(context)) or 'empty'})")
     if allow_set_user:
-        lines.append("  set_user:   enabled: a client can change st.user for its session")
+        lines.append("  set_user:   enabled: a client can change st.user for its session"
+                     if conf["set_user"] else "  set_user:   blocked by the guardrails above")
     return "\n".join(lines)
 
 
@@ -228,12 +229,6 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
         with sessions.use(_derive_session_id(ctx), fresh=fresh) as rt:
             return Engine(rt, guard=guard, app_path=app_path).get_layout()
 
-    @mcp.tool(annotations={"readOnlyHint": True})
-    def get_server_config() -> dict:
-        """This server's limits: read_only, allow_list (null: no limit), redacted_keys (left out
-        of session_state), the st.user and st.context keys it sets, and whether set_user is on."""
-        return server_config(guard, user, context, allow_set_user)
-
     if allow_set_user:
         from .decorator import registered_semantic_tools
         if any(t.name == "set_user" for t in registered_semantic_tools()):
@@ -241,7 +236,7 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
                              "an @mcp_tool with that name; rename the app's")
 
         @mcp.tool
-        def set_user(user: Optional[dict[str, Any]], ctx: Context) -> dict:
+        def set_user(user: dict[str, Any] | None, ctx: Context) -> dict:
             """Change what the app reads as st.user for this session, e.g. {"is_logged_in": true,
             "email": "a@x.com", "role": "admin"}, and restart the session, as a browser login
             does: session_state and widget values start fresh. null returns to the server's
@@ -302,6 +297,12 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
         @mcp.tool
         def get_state() -> dict:
             return dispatch(None, "get_state")
+
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def get_server_config() -> dict:
+        """This server's limits: read_only, allow_list (null: no limit), redacted_keys (left out
+        of session_state), the st.user and st.context keys it sets, and whether set_user is on."""
+        return server_config(guard, user, context, allow_set_user)
 
     _register_semantic_tools(mcp, guard)
     return mcp

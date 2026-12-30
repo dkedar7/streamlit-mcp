@@ -39,9 +39,9 @@ def test_json_carries_outputs_state_and_exception(app, capsys):
     assert "exception" in data
 
 
-def test_single_flags_are_unchanged(app, capsys):
+def test_state_alone_and_read_alone(app, capsys):
     assert main(["call", app, "--click", "Save", "--state", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"name": ""}
     assert main(["call", app, "--click", "Save", "--read"]) == 0
     out = capsys.readouterr().out
-    assert "[error] Name is required" in out and "session_state:" not in out
+    assert "[error] Name is required" in out and "session_state:" in out  # as --json has it (#149)
