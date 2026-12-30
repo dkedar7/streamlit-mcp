@@ -1,8 +1,9 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.dkedar7/streamlit-mcp",
-  "description": "Serve a Streamlit app as an MCP server — agents drive it natively, no browser.",
-  "version": "0.1.0",
+  "title": "streamlit-mcp",
+  "description": "Let AI agents use and test any Streamlit app: set widgets, click, read results. No browser needed.",
+  "version": "0.28.0",
   "repository": {
     "url": "https://github.com/dkedar7/streamlit-mcp",
     "source": "github"
@@ -11,8 +12,18 @@
     {
       "registryType": "pypi",
       "identifier": "streamlit-mcp",
-      "version": "0.1.0",
-      "transport": { "type": "stdio" }
+      "version": "0.28.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "serve" },
+        {
+          "type": "positional",
+          "valueHint": "app_path",
+          "description": "Path to the Streamlit app to serve, e.g. app.py",
+          "format": "filepath",
+          "isRequired": true
+        }
+      ]
     }
   ]
 }

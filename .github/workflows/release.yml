@@ -30,3 +30,35 @@ jobs:
         run: uv build
       - name: Publish to PyPI (Trusted Publishing)
         run: uv publish
+
+  # Lists the released version in the official MCP Registry, so clients can find it there.
+  # The registry checks the mcp-name comment in the README on PyPI. The version comes from the tag.
+  registry:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write  # logs in to the registry as this repository; no stored token
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o "$archive" "$base/$archive"
+          curl -fsSL -o "$archive.sigstore.json" "$base/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$archive"
+          tar xzf "$archive" mcp-publisher
+      - name: Publish
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#v}"
+          jq --arg v "$v" '.version = $v | .packages[].version = $v' server.json > s.json && mv s.json server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
