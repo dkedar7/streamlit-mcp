@@ -131,6 +131,10 @@ stdio (the default) is the right transport for local clients.
 | `get_state()` | the app's `session_state` |
 | `get_server_config()` | this server's limits: read-only, allow-list, redacted keys |
 
+If a widget lookup fails, the CLI and MCP show the first 20 identifiers from `list_widgets`
+and search the full list for a close match. For example, `--set Naem=x` might report
+`no widget matching 'Naem'. Did you mean 'Name'? Available identifiers: ['Name', 'Age'].`
+
 MCP `set_widget` and `click` include an `introduced_exception` boolean. It is true
 only when the app had no reported exception before the action and reports one
 after it. The response still includes the rendered output and exception, so the

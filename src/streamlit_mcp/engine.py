@@ -8,7 +8,7 @@ allow-list; when absent, the engine is permissive.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .elements import (
     detect_unsupported,
@@ -17,7 +17,7 @@ from .elements import (
     tool_schema_for,
     widgets_to_models,
 )
-from .runtime import Runtime
+from .runtime import Runtime, WidgetNotFound
 
 
 class PermissionDenied(Exception):
@@ -84,15 +84,23 @@ class Engine:
 
     # --------------------------------------------------------------- writes
     def set_widget(self, identifier: str, value: Any) -> dict:
-        self._guard_write()
-        self._guard_allowed(identifier)
-        self.rt.set_widget(identifier, value)
-        return self.read_output()
+        return self._write(self.rt.set_widget, identifier, value)
 
     def click(self, identifier: str) -> dict:
+        return self._write(self.rt.click, identifier)
+
+    def _write(self, action: Callable[..., None], identifier: str, *args: Any) -> dict:
         self._guard_write()
         self._guard_allowed(identifier)
-        self.rt.click(identifier)
+        try:
+            action(identifier, *args)
+        except WidgetNotFound:
+            if not hasattr(self.guard, "filter_widgets"):
+                raise
+            # A name allowed on another page can be absent here. Keep hidden widgets
+            # out of both the list and the suggestion, just as in list_widgets.
+            visible = [w["identifier"] for w in self._visible_widgets()]
+            raise WidgetNotFound.for_identifier(identifier, visible) from None
         return self.read_output()
 
     # --------------------------------------------------------------- guards
