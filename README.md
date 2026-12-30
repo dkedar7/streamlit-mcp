@@ -34,7 +34,9 @@ Gradio and Dash ship native app-as-MCP too, and Streamlit 1.67 added its own
 [experimental agent API and MCP server](https://docs.streamlit.io/develop/concepts/configuration/agent-api-mcp),
 which you turn on in a running app. streamlit-mcp suits what that one doesn't cover: your MCP client starts
 the app itself over stdio, agents can edit `st.data_editor` tables, you can add your own tools with
-`@mcp_tool`, and `streamlit-mcp check` tells you whether an agent can set every widget.
+`@mcp_tool`, and `streamlit-mcp check` tells you whether an agent can set every widget. For multipage
+or chat apps, or one that's already running, use Streamlit's. See
+[which one do I need?](https://dkedar7.github.io/streamlit-mcp/which-one/) for both on the same app.
 
 ## Demo
 
