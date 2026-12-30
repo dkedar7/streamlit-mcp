@@ -448,6 +448,9 @@ streamlit-mcp 0.31.0 (streamlit 1.69.0)  serving /abs/path/app.py
   guardrails: read-only; redacting: access_token
 ```
 
+One run of the app, the first load or any rerun, may take 120 seconds. For an app that needs longer,
+pass `--timeout SECONDS` to `serve`, `config`, `inspect`, `call` or `check`.
+
 An agent gets the same limits from the `get_server_config` tool: `read_only`, `allow_list` (`null` when
 there's none), `redacted_keys`, the *names* of the `--user` and `--context` keys, and whether
 `set_user` is available. It never returns their values or the bearer token.

@@ -216,7 +216,8 @@ non-zero on an app exception (for CI/scripts).
   keeps something sensitive there (a token stored after login, say), pass `--redact <key>` to
   scrub it from `session_state` on every read. It filters state, not rendered output: if the
   app itself displays the value (`st.write(st.session_state["token"])`), that text is still
-  returned in `outputs`. See [docs/security.md](docs/security.md).
+  returned in `outputs`. `--allow` works the same way: it hides the other widgets and their state,
+  not a value the app displays. See [docs/security.md](docs/security.md).
 - **HTTP/SSE bearer auth is enforced.** Pass `--bearer-token <T>` and every HTTP/SSE request
   must send `Authorization: Bearer <T>` — a missing or wrong token gets `401` before any tool
   runs. A non-loopback host is allowed **only** with a token set; without one, `serve` binds
@@ -240,6 +241,8 @@ non-zero on an app exception (for CI/scripts).
 - **Local app file.** streamlit-mcp runs the app's `.py` file itself; it doesn't connect to an app
   that is already running or deployed. Streamlit's agent API does, if the app was started with
   that flag.
+- **Slow apps.** One run of the app, the first load or a rerun, may take 120 seconds. Pass
+  `--timeout SECONDS` if yours needs longer, to load a model for example.
 - **File uploads.** `st.file_uploader` is listed under `unsupported` and can't be set (#120).
   Streamlit's agent API can't set it either, so a browser-driving MCP server is the alternative
   here.
