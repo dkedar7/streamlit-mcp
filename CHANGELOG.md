@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **New:** `--timeout SECONDS` on `serve`, `config`, `inspect`, `call` and `check` sets how long one
+  run of the app may take (#142). The default is now 120 seconds, up from a fixed 30, which a first
+  run after installing could pass on imports alone. The error names the flag.
+- **Changed:** `serve` no longer prints FastMCP's banner or asks PyPI for a FastMCP update (#139).
+  The upgrade it suggested is outside the versions streamlit-mcp supports.
+- **Docs:** `--allow` hides widgets and their state, not a value the app displays (#121).
+- **Docs:** the roadmap states the project's objectives and the questions already decided.
+
 ## 0.31.0 (2026-12-30)
 
 - **New:** `check --probe` sends each widget the values it advertises (every option, both ends of a

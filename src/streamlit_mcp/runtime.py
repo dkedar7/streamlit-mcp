@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime
+import functools
 import io
 import json
 import math
@@ -191,6 +192,19 @@ def _install_seeding_runner() -> None:
 # advertised schema (elements.tool_schema_for) both read it, so the schema can't drift from the
 # rule again (#102).
 COLOR_PATTERN = r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"  # used with fullmatch: no trailing \n
+
+# Seconds one app run may take: the first load and each rerun. A cold first run can pass 30s on
+# imports alone, so the default leaves room; --timeout changes it (#142).
+DEFAULT_TIMEOUT = 120.0
+
+
+def validate_timeout(timeout: Any) -> float:
+    """A usable run limit as a float, or ValueError. nan and inf would never time out."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) \
+            or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(f"--timeout must be a positive number of seconds, got {timeout}")
+    return float(timeout)
+
 
 SUPPORTED_KINDS = (
     "text_input",
@@ -455,7 +469,9 @@ class AppTestRuntime:
     """Drives one Streamlit app instance via AppTest. One instance == one session."""
 
     def __init__(self, app_path: Optional[str] = None, *, script: Optional[str] = None,
-                 user: Optional[dict] = None, context: Optional[dict] = None):
+                 user: Optional[dict] = None, context: Optional[dict] = None,
+                 timeout: float = DEFAULT_TIMEOUT):
+        self._timeout = validate_timeout(timeout)
         from streamlit.testing.v1 import AppTest
 
         if script is not None:
@@ -494,9 +510,8 @@ class AppTestRuntime:
         self._table_edits: dict[str, dict] = {}
 
     def _run_script(self, *, clear_groups=()) -> None:
-        """Run the app, keeping its stdout output (tracebacks, print) off our stdout. Uses a
-        generous timeout — AppTest's 3s default spuriously trips for a slow app or a loaded CI
-        box; a real app run finishes in well under a second."""
+        """Run the app, keeping its stdout output (tracebacks, print) off our stdout. The
+        limit is ours (``--timeout``), not AppTest's 3s default, which trips for a slow app."""
         for state_key, edits in self._table_edits.items():
             self.at.session_state[state_key] = copy.deepcopy(edits)
         if self._started:
@@ -513,9 +528,18 @@ class AppTestRuntime:
                 for widget in states.widgets:
                     if widget.id in stale_ids:
                         del widget.string_array_value.data[:]
-                self.at._run(states, timeout=30)
+                run = functools.partial(self.at._run, states)
             else:
-                self.at.run(timeout=30)
+                run = self.at.run
+            try:
+                run(timeout=self._timeout)
+            except RuntimeError as e:
+                if "timed out" not in str(e):
+                    raise
+                raise RuntimeError(
+                    f"the app's run passed the {self._timeout:g}s limit. If it needs longer (loading "
+                    f"a model, a slow query), raise it with --timeout SECONDS on the streamlit-mcp "
+                    f"command.") from e
         self._compile_error = compile_errors[-1] if compile_errors else None
 
     def run(self) -> None:

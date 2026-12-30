@@ -47,7 +47,8 @@ which widgets can be seen or set. Both are enforced **identically** on the CLI a
 `--allow` hides a non-listed widget everywhere: it's dropped from `list_widgets`/`get_layout`, it
 can't be set or clicked, **and its value is filtered out of every `session_state` read**
 (`get_state`, `read_output`, `get_layout`, and the state a write returns) — so the allow-list can't
-be sidestepped by reading state directly. App state that isn't a widget (counters, flags an app
+be sidestepped by reading state directly. It doesn't filter rendered output: a value the app itself
+displays is still returned in `outputs`, so don't display what the agent mustn't see. App state that isn't a widget (counters, flags an app
 stashes in `session_state`) is preserved.
 
 `--redact <key>` (repeatable) scrubs a `session_state` key's value from the state on every read:

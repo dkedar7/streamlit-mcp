@@ -24,7 +24,8 @@ from pydantic_core import to_jsonable_python
 from .decorator import registered_semantic_tools
 from .engine import Engine, guard_semantic_tool
 from .guardrails import Guardrails
-from .runtime import (CONTEXT_FIELDS, SUPPORTED_KINDS, AppTestRuntime, validate_context,
+from .runtime import (CONTEXT_FIELDS, DEFAULT_TIMEOUT, SUPPORTED_KINDS, AppTestRuntime,
+                      validate_context, validate_timeout,
                       validate_user)
 
 
@@ -175,7 +176,8 @@ def parse_context(items: Optional[list[str]]) -> Optional[dict]:
 
 def _engine(args: argparse.Namespace) -> Engine:
     rt = AppTestRuntime(args.app, user=parse_user(getattr(args, "user", None)),
-                        context=parse_context(getattr(args, "context", None)))
+                        context=parse_context(getattr(args, "context", None)),
+                        timeout=args.timeout)
     rt.run()
     return Engine(rt, guard=build_guardrails(args), app_path=args.app)
 
@@ -330,6 +332,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             user=parse_user(args.user),
             context=parse_context(args.context),
             allow_set_user=args.allow_set_user,
+            timeout=args.timeout,
         )
     except ValueError as e:  # fail-closed / bad transport -> clean message, not a traceback
         print(str(e), file=sys.stderr)
@@ -344,6 +347,8 @@ def _serve_args(args: argparse.Namespace, app: str) -> list[str]:
         argv += ["--cwd", args.cwd]
     if args.transport != "stdio":
         argv += ["--transport", args.transport, "--host", args.host, "--port", str(args.port)]
+    if args.timeout != DEFAULT_TIMEOUT:
+        argv += ["--timeout", f"{args.timeout:g}"]
     if args.read_only:
         argv.append("--read-only")
     for flag, values in (("--allow", args.allow), ("--redact", args.redact),
@@ -475,6 +480,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         # serve would refuse a malformed --user/--context; don't print a config for it
         parse_user(getattr(args, "user", None))
         parse_context(getattr(args, "context", None))
+        validate_timeout(args.timeout)
         resolve_bearer_token(args)  # an empty --bearer-token would drop auth from the config
     except ValueError as e:
         print(str(e), file=sys.stderr)
@@ -618,7 +624,7 @@ def cmd_call(args: argparse.Namespace) -> int:
         try:
             server = _mcp_server(args.app, parse_user(getattr(args, "user", None)),
                                  parse_context(getattr(args, "context", None)),
-                                 guard=build_guardrails(args))
+                                 guard=build_guardrails(args), timeout=args.timeout)
             eng = McpEngine(server)
         except Exception as e:
             print(str(e), file=sys.stderr)
@@ -1230,13 +1236,15 @@ class McpEngine:
 
 
 def _mcp_server(app: str, user: Optional[dict], context: Optional[dict],
-                guard: Optional[Guardrails] = None) -> Any:
+                guard: Optional[Guardrails] = None,
+                timeout: float = DEFAULT_TIMEOUT) -> Any:
     """The server ``serve`` would build for this app, for ``check --mcp`` and ``call --mcp``."""
     from .server import _load_app_semantic_tools, build_server
 
-    _load_app_semantic_tools(app, user, context)
+    validate_timeout(timeout)
+    _load_app_semantic_tools(app, user, context, timeout)
     try:
-        return build_server(app, guard=guard, user=user, context=context)
+        return build_server(app, guard=guard, user=user, context=context, timeout=timeout)
     except Exception as e:
         raise RuntimeError(f"couldn't build the MCP server, so serve would fail the same "
                            f"way: {e}") from e
@@ -1278,7 +1286,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             # A refused write is a result here, not a server fault: keep FastMCP from printing
             # a traceback for each one.
             quieted.setLevel(logging.CRITICAL)
-            server = _mcp_server(args.app, user, context)
+            server = _mcp_server(args.app, user, context, timeout=args.timeout)
 
             def fresh() -> Any:
                 eng = McpEngine(server)  # a new connection is a new session
@@ -1286,7 +1294,8 @@ def cmd_check(args: argparse.Namespace) -> int:
                 return eng
         else:
             def fresh() -> Any:
-                rt = AppTestRuntime(args.app, user=user, context=context)
+                rt = AppTestRuntime(args.app, user=user, context=context,
+                                    timeout=args.timeout)
                 rt.run()
                 return Engine(rt, app_path=args.app)  # no guardrails: the check has to write
 
@@ -1404,7 +1413,9 @@ def _add_guard_flags(p: argparse.ArgumentParser, *, bearer: bool,
     p.add_argument("--read-only", dest="read_only", action="store_true",
                    help="block state-changing actions")
     p.add_argument("--allow", action="append",
-                   help="allow-list a widget identifier (repeatable)")
+                   help="allow-list a widget identifier (repeatable). Hides the other widgets "
+                        "and their session_state, not what the app renders: a value it displays "
+                        "is still returned in the outputs")
     p.add_argument("--redact", action="append", metavar="KEY",
                    help="scrub this session_state key from every read (repeatable; e.g. a token "
                         "the app stores after login). Filters state only: a value the app "
@@ -1452,6 +1463,12 @@ def _add_cwd_flag(p: argparse.ArgumentParser) -> None:
                         "app path, the app's own for an absolute one")
 
 
+def _add_timeout_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, metavar="SECONDS",
+                   help="how long one run of the app may take, for the first load and for each "
+                        f"rerun (default: {DEFAULT_TIMEOUT:g})")
+
+
 def _add_set_user_flag(p: argparse.ArgumentParser) -> None:
     p.add_argument("--allow-set-user", dest="allow_set_user", action="store_true",
                    help="expose the set_user tool, which lets a client change st.user (log in as "
@@ -1481,6 +1498,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_guard_flags(p_serve, bearer=True, token_sources=True)
     _add_user_flag(p_serve)
     _add_cwd_flag(p_serve)
+    _add_timeout_flag(p_serve)
     _add_set_user_flag(p_serve)
     p_serve.set_defaults(func=cmd_serve)
 
@@ -1506,6 +1524,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_guard_flags(p_config, bearer=True)
     _add_user_flag(p_config)
     _add_cwd_flag(p_config)
+    _add_timeout_flag(p_config)
     _add_set_user_flag(p_config)
     p_config.set_defaults(func=cmd_config)
 
@@ -1518,6 +1537,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_guard_flags(p_inspect, bearer=False)
     _add_user_flag(p_inspect)
     _add_cwd_flag(p_inspect)
+    _add_timeout_flag(p_inspect)
     p_inspect.set_defaults(func=cmd_inspect)
 
     p_call = sub.add_parser("call", help="drive the app (same engine agents use)")
@@ -1541,6 +1561,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_guard_flags(p_call, bearer=False)
     _add_user_flag(p_call)
     _add_cwd_flag(p_call)
+    _add_timeout_flag(p_call)
     p_call.set_defaults(func=cmd_call)
 
     p_check = sub.add_parser(
@@ -1570,6 +1591,7 @@ def build_parser() -> argparse.ArgumentParser:
                               "connected to the server serve builds, and check the handshake")
     _add_user_flag(p_check)
     _add_cwd_flag(p_check)
+    _add_timeout_flag(p_check)
     p_check.set_defaults(func=cmd_check)
 
     return parser

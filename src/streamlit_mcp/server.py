@@ -21,7 +21,8 @@ except Exception:  # pragma: no cover - fastmcp without a Context export
 
 from . import __version__
 from .engine import Engine
-from .runtime import AppTestRuntime, reserve_stdio, validate_user
+from .runtime import (DEFAULT_TIMEOUT, AppTestRuntime, reserve_stdio, validate_timeout,
+                      validate_user)
 from .session import SessionManager
 
 TOOL_NAMES = (
@@ -181,7 +182,8 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
                  auth: Optional[Any] = None, session_ttl: Optional[float] = None,
                  max_sessions: Optional[int] = None, user: Optional[dict] = None,
                  context: Optional[dict] = None,
-                 allow_set_user: bool = False):
+                 allow_set_user: bool = False,
+                 timeout: float = DEFAULT_TIMEOUT):
     """Construct a FastMCP server exposing the core tools (+ any semantic tools).
 
     ``auth`` is a FastMCP auth provider (see ``bearer_auth``); when set, the HTTP/SSE
@@ -201,7 +203,8 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
         it therefore says nothing a token would protect, not even the versions."""
         from starlette.responses import JSONResponse
         return JSONResponse({"status": "ok", "server": "streamlit-mcp"})
-    sessions = SessionManager(lambda: AppTestRuntime(app_path, user=user, context=context),
+    sessions = SessionManager(lambda: AppTestRuntime(app_path, user=user, context=context,
+                                                     timeout=timeout),
                               ttl=session_ttl,
                               max_sessions=max_sessions)
 
@@ -225,7 +228,8 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
         from .engine import guard_semantic_tool
         guard_semantic_tool(guard, "set_user")
         chosen = user if new_user is None else validate_user(new_user)
-        fresh = lambda: AppTestRuntime(app_path, user=chosen, context=context)  # noqa: E731
+        fresh = lambda: AppTestRuntime(app_path, user=chosen, context=context,  # noqa: E731
+                                       timeout=timeout)
         with sessions.use(_derive_session_id(ctx), fresh=fresh) as rt:
             return Engine(rt, guard=guard, app_path=app_path).get_layout()
 
@@ -337,7 +341,8 @@ def _guarded_tool(spec, guard):
 
 
 def _load_app_semantic_tools(app_path: str, user: Optional[dict] = None,
-                             context: Optional[dict] = None) -> None:
+                             context: Optional[dict] = None,
+                             timeout: float = DEFAULT_TIMEOUT) -> None:
     """Run the served app once so any ``@mcp_tool`` it defines registers BEFORE we build the
     server's tool list. The decorator only fires when the app module executes, and per-client
     sessions run it lazily — too late for ``build_server``/``_register_semantic_tools``. This
@@ -345,7 +350,7 @@ def _load_app_semantic_tools(app_path: str, user: Optional[dict] = None,
     documented ``serve`` entrypoint. Best-effort: a broken app surfaces its error per session,
     so don't block serve startup here. (Re-registration on later session runs is idempotent.)"""
     try:
-        AppTestRuntime(app_path, user=user, context=context).run()
+        AppTestRuntime(app_path, user=user, context=context, timeout=timeout).run()
     except Exception:
         pass
 
@@ -367,10 +372,11 @@ def serve(app_path: str, transport: str = "stdio", host: str = "127.0.0.1",
           port: int = 8000, guard: Optional[Any] = None, session_ttl: Optional[float] = None,
           max_sessions: Optional[int] = None, user: Optional[dict] = None,
           context: Optional[dict] = None,
-          allow_set_user: bool = False) -> None:
+          allow_set_user: bool = False, timeout: float = DEFAULT_TIMEOUT) -> None:
     """Build and run the server on the chosen transport (blocking). ``user`` is what every
     session's app reads as ``st.user`` (#235); None keeps AppTest's default test user. ``context``
-    is what it reads as ``st.context`` (#239)."""
+    is what it reads as ``st.context`` (#239). ``timeout`` bounds each app run, in seconds."""
+    timeout = validate_timeout(timeout)
     _validate_transport(transport)
     if session_ttl is not None and session_ttl <= 0:
         raise ValueError(f"--session-ttl must be a positive number of seconds, got {session_ttl}")
@@ -386,14 +392,15 @@ def serve(app_path: str, transport: str = "stdio", host: str = "127.0.0.1",
         check_bind(transport, host, auth is not None)
     else:
         reserve_stdio(stdin=True)  # the JSON-RPC channel is ours alone
-    _load_app_semantic_tools(app_path, user, context)
+    _load_app_semantic_tools(app_path, user, context, timeout)
     mcp = build_server(app_path, guard=guard, auth=auth, session_ttl=session_ttl,
                        max_sessions=max_sessions, user=user, context=context,
-                       allow_set_user=allow_set_user)
-    # stderr only: under stdio, stdout is the JSON-RPC channel.
+                       allow_set_user=allow_set_user, timeout=timeout)
+    # stderr only: under stdio, stdout is the JSON-RPC channel. This replaces FastMCP's banner,
+    # which asks PyPI for updates and suggests an upgrade outside our pin (#139).
     print(startup_status(app_path, transport, host, port, guard, user, context,
                          allow_set_user=allow_set_user), file=sys.stderr, flush=True)
     if transport == "stdio":
-        mcp.run()
+        mcp.run(show_banner=False)
     else:
-        mcp.run(transport=transport, host=host, port=port)
+        mcp.run(transport=transport, show_banner=False, host=host, port=port)
