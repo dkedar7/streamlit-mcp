@@ -586,7 +586,10 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
             else:
                 guard_semantic_tool(build_guardrails(args), args.tool,  # read-only / allow-list
                                     read_only=spec.read_only)
-                result = spec.func(**kwargs)
+                from fastmcp.utilities.types import get_cached_typeadapter
+
+                # FastMCP's adapter validates the arguments and invokes the function in one step.
+                result = get_cached_typeadapter(spec.func).validate_python(kwargs)
                 if asyncio.iscoroutine(result):
                     result = asyncio.run(result)
                 if args.json or not isinstance(result, str):

@@ -181,6 +181,39 @@ def test_semantic_tool_return_serialization_matches_mcp(capsys, tmp_path, extra)
     assert json.loads(capsys.readouterr().out) == payload
 
 
+@pytest.mark.parametrize("arg", ["n=abc", "n=5.9"])
+def test_call_rejects_invalid_arguments_before_running_the_tool(tmp_path, capsys, arg):
+    app = tmp_path / "typed_tool.py"
+    app.write_text(
+        "from pathlib import Path\n"
+        "from streamlit_mcp import mcp_tool\n"
+        "@mcp_tool\n"
+        "def echo(n: int):\n"
+        "    Path(__file__).with_suffix('.called').touch()\n"
+        "    return n\n",
+        encoding="utf-8",
+    )
+    rc = _run(["call", str(app), "--tool", "echo", "--arg", arg, "--json"])
+    assert not app.with_suffix(".called").exists()
+    assert rc == 1
+    out = capsys.readouterr()
+    assert out.out == "" and "valid integer" in out.err
+
+
+def test_call_converts_typed_arguments_and_preserves_untyped_values(tmp_path, capsys):
+    app = tmp_path / "mixed_tool.py"
+    app.write_text(
+        "from streamlit_mcp import mcp_tool\n"
+        "@mcp_tool\n"
+        "async def echo(n: int, raw):\n"
+        "    return [n, raw]\n",
+        encoding="utf-8",
+    )
+    assert _run(["call", str(app), "--tool", "echo", "--arg", 'n="7"', "--arg", 'raw="7"',
+                 "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [7, "7"]
+
+
 def test_call_invokes_semantic_tool(capsys):
     assert _run(["call", SEMANTIC_APP, "--tool", "reset_all"]) == 0
     assert json.loads(capsys.readouterr().out) == {"ok": True}
