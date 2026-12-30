@@ -186,7 +186,7 @@ FastMCP enforces them, so `kwh=416.7` is refused with a validation error. The de
 is called directly (it isn't a widget), so keep it self-contained. It's reachable from the CLI too
 (human ↔ agent parity): `streamlit-mcp inspect app.py` lists it and
 `streamlit-mcp call app.py --mcp --tool charging_cost --arg kwh=150` invokes it as an agent would,
-bounds included (without `--mcp`, `call --tool` calls the function as is). `--read-only` blocks
+bounds included. `call --tool` without `--mcp` validates them the same way. `--read-only` blocks
 semantic tools unless you declare one `@mcp_tool(read_only=True)`, as here.
 
 ## Human ↔ agent parity
