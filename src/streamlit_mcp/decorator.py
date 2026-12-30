@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-# Mirror of server.TOOL_NAMES, kept here to avoid a server<->decorator import cycle.
+# Mirror of server.TOOL_NAMES + get_server_config, kept here to avoid a server<->decorator import cycle.
 RESERVED_NAMES = (
     "list_widgets",
     "get_layout",
@@ -19,6 +19,7 @@ RESERVED_NAMES = (
     "click",
     "read_output",
     "get_state",
+    "get_server_config",
 )
 
 

@@ -21,7 +21,7 @@ except Exception:  # pragma: no cover - fastmcp without a Context export
 
 from . import __version__
 from .engine import Engine
-from .runtime import AppTestRuntime, reserve_stdio
+from .runtime import AppTestRuntime, reserve_stdio, validate_user
 from .session import SessionManager
 
 TOOL_NAMES = (
@@ -60,9 +60,36 @@ def client_url(host: str, port: int, path: str) -> str:
     return f"http://{host}:{port}/{path}"
 
 
+def server_config(guard: Optional[Any], user: Optional[dict] = None,
+                  context: Optional[dict] = None, allow_set_user: bool = False) -> dict:
+    """The limits this server enforces, for the ``get_server_config`` tool (#241) and the
+    ``serve`` status block, which both read it from the guard the engine enforces. Key names only
+    for ``--user`` and ``--context``, since a value can be a token, and nothing about the bearer
+    token."""
+    allow = getattr(guard, "allow_list", None)
+    return {
+        "read_only": bool(getattr(guard, "read_only", False)),
+        "allow_list": None if allow is None else sorted(allow),
+        "redacted_keys": sorted(getattr(guard, "redact_keys", None) or ()),
+        "user_keys": None if user is None else sorted(user),
+        "context_keys": None if context is None else sorted(context),
+        # what a caller can actually do: the guard blocks the tool under read-only or an allow-list
+        "set_user": bool(allow_set_user and (guard is None or (
+            guard.can_write() and guard.is_allowed("set_user")))),
+    }
+
+
+INSTRUCTIONS = (
+    "Drives one Streamlit app. Start with get_layout, change widgets with set_widget and click, "
+    "and read the result from what they return. If the app's `exception` is set, the app raised. "
+    "get_server_config lists this server's limits (read-only, allow-list, redacted keys)."
+)
+
+
 def startup_status(app_path: str, transport: str, host: str, port: int,
                    guard: Optional[Any], user: Optional[dict] = None,
-                   context: Optional[dict] = None) -> str:
+                   context: Optional[dict] = None,
+                   allow_set_user: bool = False) -> str:
     """What ``serve`` is about to run, with the guardrails and auth it actually applies (#201).
 
     Built from the same guard object the engine enforces, so it reports the effective posture
@@ -70,6 +97,7 @@ def startup_status(app_path: str, transport: str, host: str, port: int,
     import os
     token = getattr(guard, "bearer_token", None)
     lines = [f"{version_string()}  serving {os.path.abspath(app_path)}"]
+    lines.append(f"  runs in:    {os.getcwd()}")  # where the app's relative paths point (#243)
     if transport == "stdio":
         lines.append("  transport:  stdio (local, unauthenticated)")
         if token:  # #146: the token is accepted but there's no HTTP request to check it on
@@ -85,20 +113,22 @@ def startup_status(app_path: str, transport: str, host: str, port: int,
                          "clients use this machine's address)")
         lines.append("  auth:       bearer token required" if token else
                      "  auth:       none (loopback only; pass --bearer-token to require one)")
+    conf = server_config(guard, user, context, allow_set_user)
     rails = []
-    if guard is not None and getattr(guard, "read_only", False):
+    if conf["read_only"]:
         rails.append("read-only")
-    allow = getattr(guard, "allow_list", None)
-    if allow is not None:
-        rails.append(f"allow-list: {', '.join(sorted(allow)) or '(empty)'}")
-    redact = getattr(guard, "redact_keys", None)
-    if redact:
-        rails.append(f"redacting: {', '.join(sorted(redact))}")
+    if conf["allow_list"] is not None:
+        rails.append(f"allow-list: {', '.join(conf['allow_list']) or '(empty)'}")
+    if conf["redacted_keys"]:
+        rails.append(f"redacting: {', '.join(conf['redacted_keys'])}")
     lines.append(f"  guardrails: {'; '.join(rails) or 'none'}")
     if user is not None:  # key names only: a value can be a token (st.user.tokens)
         lines.append(f"  st.user:    set by --user ({', '.join(sorted(user)) or 'empty'})")
     if context is not None:  # key names only, like --user
         lines.append(f"  st.context: set by --context ({', '.join(sorted(context)) or 'empty'})")
+    if allow_set_user:
+        lines.append("  set_user:   enabled: a client can change st.user for its session"
+                     if conf["set_user"] else "  set_user:   blocked by the guardrails above")
     return "\n".join(lines)
 
 
@@ -150,7 +180,8 @@ def _validate_transport(transport: str) -> str:
 def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "streamlit-mcp",
                  auth: Optional[Any] = None, session_ttl: Optional[float] = None,
                  max_sessions: Optional[int] = None, user: Optional[dict] = None,
-                 context: Optional[dict] = None):
+                 context: Optional[dict] = None,
+                 allow_set_user: bool = False):
     """Construct a FastMCP server exposing the core tools (+ any semantic tools).
 
     ``auth`` is a FastMCP auth provider (see ``bearer_auth``); when set, the HTTP/SSE
@@ -160,7 +191,7 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
     """
     # Without an explicit version FastMCP advertises its OWN in the initialize handshake, so a
     # client saw "3.4.5" where the CLI's --version said ours (#84).
-    mcp = FastMCP(app_name, auth=auth, version=__version__)
+    mcp = FastMCP(app_name, auth=auth, version=__version__, instructions=INSTRUCTIONS)
 
     @mcp.custom_route("/health", methods=["GET"])
     @mcp.custom_route("/healthz", methods=["GET"])
@@ -186,6 +217,31 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
             if is_widget_write:
                 result["introduced_exception"] = was_healthy and result["exception"] is not None
             return result
+
+    def switch_user(ctx: Any, new_user: Optional[dict]) -> dict:
+        # A browser login (st.login) redirects to the identity provider and back, which starts a
+        # NEW session: session_state and widget values don't carry over. So the session restarts
+        # with the new user, which also keeps one identity's state from leaking to the next.
+        from .engine import guard_semantic_tool
+        guard_semantic_tool(guard, "set_user")
+        chosen = user if new_user is None else validate_user(new_user)
+        fresh = lambda: AppTestRuntime(app_path, user=chosen, context=context)  # noqa: E731
+        with sessions.use(_derive_session_id(ctx), fresh=fresh) as rt:
+            return Engine(rt, guard=guard, app_path=app_path).get_layout()
+
+    if allow_set_user:
+        from .decorator import registered_semantic_tools
+        if any(t.name == "set_user" for t in registered_semantic_tools()):
+            raise ValueError("--allow-set-user adds a set_user tool, but the app already defines "
+                             "an @mcp_tool with that name; rename the app's")
+
+        @mcp.tool
+        def set_user(user: dict[str, Any] | None, ctx: Context) -> dict:
+            """Change what the app reads as st.user for this session, e.g. {"is_logged_in": true,
+            "email": "a@x.com", "role": "admin"}, and restart the session, as a browser login
+            does: session_state and widget values start fresh. null returns to the server's
+            --user. Returns the new layout."""
+            return switch_user(ctx, user)
 
     if Context is not None:
         @mcp.tool
@@ -241,6 +297,12 @@ def build_server(app_path: str, guard: Optional[Any] = None, app_name: str = "st
         @mcp.tool
         def get_state() -> dict:
             return dispatch(None, "get_state")
+
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def get_server_config() -> dict:
+        """This server's limits: read_only, allow_list (null: no limit), redacted_keys (left out
+        of session_state), the st.user and st.context keys it sets, and whether set_user is on."""
+        return server_config(guard, user, context, allow_set_user)
 
     _register_semantic_tools(mcp, guard)
     return mcp
@@ -304,7 +366,8 @@ def check_bind(transport: str, host: str, has_token: bool) -> None:
 def serve(app_path: str, transport: str = "stdio", host: str = "127.0.0.1",
           port: int = 8000, guard: Optional[Any] = None, session_ttl: Optional[float] = None,
           max_sessions: Optional[int] = None, user: Optional[dict] = None,
-          context: Optional[dict] = None) -> None:
+          context: Optional[dict] = None,
+          allow_set_user: bool = False) -> None:
     """Build and run the server on the chosen transport (blocking). ``user`` is what every
     session's app reads as ``st.user`` (#235); None keeps AppTest's default test user. ``context``
     is what it reads as ``st.context`` (#239)."""
@@ -325,10 +388,11 @@ def serve(app_path: str, transport: str = "stdio", host: str = "127.0.0.1",
         reserve_stdio(stdin=True)  # the JSON-RPC channel is ours alone
     _load_app_semantic_tools(app_path, user, context)
     mcp = build_server(app_path, guard=guard, auth=auth, session_ttl=session_ttl,
-                       max_sessions=max_sessions, user=user, context=context)
+                       max_sessions=max_sessions, user=user, context=context,
+                       allow_set_user=allow_set_user)
     # stderr only: under stdio, stdout is the JSON-RPC channel.
-    print(startup_status(app_path, transport, host, port, guard, user, context),
-          file=sys.stderr, flush=True)
+    print(startup_status(app_path, transport, host, port, guard, user, context,
+                         allow_set_user=allow_set_user), file=sys.stderr, flush=True)
     if transport == "stdio":
         mcp.run()
     else:

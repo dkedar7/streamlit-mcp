@@ -2,9 +2,9 @@
 
 <!-- mcp-name: io.github.dkedar7/streamlit-mcp -->
 
-**Serve any Streamlit app as an MCP server.** Agents introspect your app's widgets,
-set values, click buttons, and read the rendered output and `session_state` — natively,
-over MCP, with **no browser automation**.
+**Let agents use your Streamlit app, and test that they can.** streamlit-mcp serves any app over
+MCP, with limits you set and tools you name, and `streamlit-mcp check` tells you in a terminal or CI
+whether an agent can work every widget. **No browser automation**, and no changes to your app.
 
 📖 **Documentation:** <https://dkedar7.github.io/streamlit-mcp/>
 
@@ -21,6 +21,8 @@ streamlit-mcp inspect app.py
 streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
 # preflight: can an agent set every widget to the value it reports? (exit 1 if not)
 streamlit-mcp check app.py
+# also try every option and both ends of every range (fires the app's callbacks)
+streamlit-mcp check app.py --probe
 # the same check through a real MCP client, handshake included
 streamlit-mcp check app.py --mcp
 # an app behind st.login: present a logged-in user
@@ -100,6 +102,10 @@ The app path must be absolute, because the client starts the server from its own
 `streamlit-mcp config app.py` prints the block above with the path filled in
 (`--client claude-code` prints the `claude mcp add` line, `--client vscode` the VS Code block).
 
+With an absolute path the app runs in its own folder, so `pd.read_csv("data.csv")` and
+`.streamlit/secrets.toml` beside it are found. If yours reads files from another folder, such as
+the repo root for `src/app.py`, add `--cwd /path/to/that/folder`.
+
 `uvx` runs the published package with no prior install, in an environment of its own: it has
 Streamlit and its dependencies, but not the other packages your app imports (plotly, say). An app
 that imports one loads with zero widgets and `No module named ...`. Either add each package to
@@ -123,6 +129,7 @@ stdio (the default) is the right transport for local clients.
 | `click(identifier)` | click a button and rerun |
 | `read_output()` | the rendered element tree, agent-readable |
 | `get_state()` | the app's `session_state` |
+| `get_server_config()` | this server's limits: read-only, allow-list, redacted keys |
 
 MCP `set_widget` and `click` include an `introduced_exception` boolean. It is true
 only when the app had no reported exception before the action and reports one

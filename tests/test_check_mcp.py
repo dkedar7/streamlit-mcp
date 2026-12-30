@@ -60,7 +60,7 @@ def test_check_over_mcp_passes_and_checks_the_handshake(tmp_path, capsys):
     assert main(["check", _app(tmp_path, DRIVABLE), "--mcp"]) == 0
     out = capsys.readouterr().out
     assert f"initialize     PASS  streamlit-mcp {streamlit_mcp.__version__}" in out
-    assert "list_tools     PASS  6 tools" in out
+    assert "list_tools     PASS  7 tools" in out
     assert "All 4 settable widgets accept the value they report over MCP." in out
 
 
@@ -99,7 +99,7 @@ def test_read_only_tool_is_advertised_with_its_hint(tmp_path, capsys):
            '    return {}\n')
     assert main(["check", _app(tmp_path, src), "--mcp", "--json"]) == 0
     (_, tools) = _report(capsys)["protocol"]
-    assert tools == {"check": "list_tools", "status": "pass", "detail": "7 tools"}
+    assert tools == {"check": "list_tools", "status": "pass", "detail": "8 tools"}
 
 
 def test_a_tool_missing_from_list_tools_fails_the_handshake(tmp_path):
