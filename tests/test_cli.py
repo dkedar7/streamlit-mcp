@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,27 @@ def test_inspect_json_lists_widgets(capsys):
     assert _run(["inspect", APP, "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert len(out["widgets"]) == 10
+
+
+@pytest.mark.parametrize("command, args", [("inspect", []), ("call", ["--read"])])
+def test_compile_error_fails_strict_json(command, args, tmp_path, capsys):
+    app = tmp_path / "broken.py"
+    app.write_text('st.title("Hello"\n', encoding="utf-8")
+    assert _run([command, str(app), *args, "--strict", "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)["exception"]
+    assert "SyntaxError" in error and "broken.py" in error
+
+
+def test_compile_error_text_reports_once_without_traceback(tmp_path):
+    app = tmp_path / "broken.py"
+    app.write_text('st.title("Hello"\n', encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "streamlit_mcp.cli", "inspect", str(app)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0  # non-strict
+    assert "exception: SyntaxError" in result.stdout
+    assert "Traceback" not in result.stderr
 
 
 def test_call_set_and_read_parity(capsys):

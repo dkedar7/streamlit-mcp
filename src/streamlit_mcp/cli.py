@@ -46,13 +46,17 @@ def _drop_scriptruncontext_warning(record: logging.LogRecord) -> bool:
 
 
 def _quiet_bare_mode_warning() -> None:
-    """Suppress Streamlit's bare-mode 'missing ScriptRunContext!' warning (idempotent)."""
+    """Suppress Streamlit's bare-mode warning and duplicate compile traceback (idempotent)."""
     global _BARE_WARNING_FILTERED
     if _BARE_WARNING_FILTERED:
         return
     logging.getLogger(
         "streamlit.runtime.scriptrunner_utils.script_run_context"
     ).addFilter(_drop_scriptruncontext_warning)
+    # The runtime reports the compile error from the runner event like any app exception.
+    logging.getLogger("streamlit.runtime.scriptrunner.script_runner").addFilter(
+        lambda record: record.msg != "Script compilation error" or not record.exc_info
+    )
     _BARE_WARNING_FILTERED = True
 
 

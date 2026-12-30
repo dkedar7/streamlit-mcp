@@ -108,6 +108,23 @@ def test_handlers_cover_all_tool_names():
     assert set(handlers) == set(TOOL_NAMES)
 
 
+def test_compile_error_is_reported_until_the_app_is_fixed(tmp_path):
+    app = tmp_path / "broken.py"
+    app.write_text("if True:\npass\n", encoding="utf-8")
+    rt = AppTestRuntime(str(app))
+    rt.run()
+    handlers = core_tool_handlers(Engine(rt, app_path=str(app)))
+    error = handlers["read_output"]()["exception"]
+    assert error and "IndentationError" in error and "line 2" in error
+    assert handlers["get_layout"]()["exception"] == error
+
+    # A healthy app that renders nothing has the same empty element tree.
+    app.write_text("pass\n", encoding="utf-8")
+    rt.run()
+    assert handlers["read_output"]()["exception"] is None
+    assert "exception" not in handlers["get_layout"]()
+
+
 def test_handlers_drive_app():
     """AE1 via the registered tool handlers."""
     handlers = core_tool_handlers(_engine())
