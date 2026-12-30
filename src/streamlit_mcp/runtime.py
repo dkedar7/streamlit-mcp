@@ -233,6 +233,26 @@ _NO_DEFAULT = object()  # a widget whose default couldn't be read (see _widget_d
 # protobuf name that matches neither.
 BUTTON_GROUP_KINDS = ("pills", "segmented_control")
 
+# Widgets that pick from `options`, each of which the app's format_func turns into a label.
+CHOICE_KINDS = ("selectbox", "radio", "select_slider", "multiselect", *BUTTON_GROUP_KINDS)
+
+
+class _Label(str):
+    """An option's displayed label on its way to AppTest, which must not format it again (#107).
+
+    A browser sends the label the user picked. AppTest instead takes the raw option and runs the
+    app's format_func on it, but it never exposes the raw options, so we only have labels. Passing
+    a plain label got it formatted twice: ``f"Week {x}"`` turned "Week 2" into "Week Week 2", and a
+    label equal to another raw option silently selected that other option. ``sent`` is the value as
+    the caller gave it (the int ``2`` for the label "2"), for reporting a held form field."""
+
+    sent: Any
+
+    def __new__(cls, value: Any) -> "_Label":
+        label = super().__new__(cls, value)
+        label.sent = value
+        return label
+
 # st.feedback's option count is fixed by its style and is not exposed on the AppTest element, so it
 # comes off the widget proto's enum — keyed by NAME rather than number, so a renumbering upstream
 # can't silently turn thumbs into a 5-point scale.
@@ -464,6 +484,8 @@ class AppTestRuntime:
         box; a real app run finishes in well under a second."""
         for state_key, edits in self._table_edits.items():
             self.at.session_state[state_key] = copy.deepcopy(edits)
+        if self._started:
+            self._keep_new_options()
         with _stdout_to_stderr(), _seeded_run(
                 None if hasattr(self.at, "user") else self._user,
                 None if hasattr(self.at, "context") else self._context) as compile_errors:
@@ -831,7 +853,8 @@ class AppTestRuntime:
                 label=getattr(el, "label", None),
                 # A form field shows what was typed into it even before Submit, as in a browser.
                 value=(self._editor_value(el, pending) if kind == "data_editor"
-                       else pending.get(self._widget_id(el), getattr(el, "value", None))),
+                       else self._reported(kind, el, pending.get(
+                           self._widget_id(el), getattr(el, "value", None)))),
                 options=list(getattr(el, "options", []) or []) or None,
                 accept_new_options=bool(getattr(el, "accept_new_options", False)),
                 # A feedback widget carries no min/max of its own; its bounds are the option count
@@ -1246,7 +1269,7 @@ class AppTestRuntime:
         if form:
             if coerced is not None:  # a null on a form field is held as-is, like any other value
                 self._validate_all(kind, identifier, el, coerced)
-            self._hold_for_submit(form, el, coerced)
+            self._hold_for_submit(form, el, self._as_labels(kind, coerced))
             return
         # Setting a widget to null means "return it to its no-value/no-selection state" — the state
         # a value=None / index=None placeholder is born in and reports as its value. It's not an
@@ -1264,7 +1287,7 @@ class AppTestRuntime:
         # a *fractional* value on an integer number_input, which AppTest truncates (#51).
         self._validate_all(kind, identifier, el, coerced)
         prior = getattr(el, "value", None)
-        self._set(kind, el, coerced)
+        self._set(kind, el, self._as_labels(kind, coerced))
         try:
             self._run_script()
         except Exception as e:
@@ -1672,9 +1695,8 @@ class AppTestRuntime:
         widget (#51). AppTest resolves either form to the real option (``set_value(2)`` and
         ``set_value("2")`` both land on the int ``2``), so both are accepted here."""
         options = list(getattr(el, "options", []) or [])
-        choice_kinds = ("selectbox", "radio", "select_slider", "multiselect", *BUTTON_GROUP_KINDS)
         accepts_new = kind in ("multiselect", "selectbox") and getattr(el, "accept_new_options", False)
-        if kind not in choice_kinds or (not options and not accepts_new):
+        if kind not in CHOICE_KINDS or (not options and not accepts_new):
             return
         offered = {str(o) for o in options}
         # multiselect carries a list of values; select_slider a single value OR a (lo, hi) range;
@@ -1981,7 +2003,61 @@ class AppTestRuntime:
         return value
 
     @staticmethod
+    def _as_labels(kind: str, value: Any) -> Any:
+        """A validated choice as the label(s) it names; see _Label. Other kinds are unchanged."""
+        if kind not in CHOICE_KINDS or value is None:
+            return value
+        if isinstance(value, (list, tuple)):
+            return [_Label(v) for v in value]
+        return _Label(value)
+
+    @staticmethod
+    def _reported(kind: str, el, value: Any) -> Any:
+        """A choice widget's value in the same terms as its ``options``, so it can be sent back.
+
+        AppTest reports the raw option but the options as labels. Without a format_func those match
+        by string form and the typed value is kept (``2`` for "2"). With one, the raw option is
+        neither a member of the options nor accepted by set_widget, so report its label (#107)."""
+        if kind not in CHOICE_KINDS or value is None:
+            return value
+        options = list(getattr(el, "options", []) or [])
+
+        def one(v: Any) -> Any:
+            if isinstance(v, _Label):
+                return v.sent
+            try:
+                label = str(el.format_func(v))
+            except Exception:  # the app's own code, or no function recorded for this widget
+                return v
+            return label if label in options and label != str(v) else v
+
+        return type(value)(one(v) for v in value) if isinstance(value, (list, tuple)) else one(value)
+
+    def _keep_new_options(self) -> None:
+        """Resend a multiselect's user-added options as they are. Every rerun resends every widget,
+        and AppTest runs format_func on added options too, so an added "new" became "Week new" on
+        the next unrelated interaction. A browser resends the text the user typed."""
+        for el in getattr(self.at, "multiselect", None) or []:
+            if not getattr(el, "accept_new_options", False):
+                continue
+            try:
+                labels = [v if isinstance(v, _Label) else str(el.format_func(v)) for v in el.value]
+            except Exception:  # the app's own code; leave the widget as it was
+                continue
+            if any(label not in el.options for label in labels):
+                self._set("multiselect", el, [
+                    _Label(label if label in el.options else v)
+                    for label, v in zip(labels, el.value)])
+
+    @staticmethod
     def _set(kind: str, el, value: Any) -> None:
+        if any(isinstance(v, _Label) for v in (value if isinstance(value, list) else [value])):
+            # Swap in, for this widget and this run, a formatter that leaves labels alone. The app
+            # records its own again when it reruns.
+            from streamlit.runtime.state.common import TESTING_KEY
+            formatters = el.root.session_state[TESTING_KEY]
+            own = formatters[el.id]
+            formatters[el.id] = lambda v: str(v) if isinstance(v, _Label) else own(v)
         try:
             el.set_value(value)
         except AttributeError:

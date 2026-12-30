@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.30.0 (2026-12-30)
+
+- **Fix:** `selectbox`, `radio`, `multiselect`, `select_slider`, `pills` and `segmented_control`
+  with a `format_func` can be set by the label they advertise (#107). With a common one like
+  `lambda x: f"Week {x}"` no value worked at all, and a label equal to another raw option silently
+  selected that other option.
+- **Changed:** those widgets report `value` as the label, so it is one of the advertised `options`
+  and can be sent back. `session_state` still holds the app's own value. Widgets whose
+  `format_func` doesn't change the text, or that have none, are unchanged.
+- **Fix:** a `multiselect` with `accept_new_options=True` accepts new values, and both it and
+  `selectbox` advertise the flag (#153). AppTest can't add a new value to a `selectbox`; the error
+  says so. Thanks to Rainyyyyyyy111 (#295).
+- **Fix:** Streamlit's internal `FormSubmitter:` keys no longer appear in `session_state` (#147).
+  Thanks to Rainyyyyyyy111 (#296).
+- **Fix:** an app that doesn't compile is reported as an `exception` on every surface, and
+  `--strict` exits 1 (#86). It used to look like an empty app. Thanks to DX39062 (#298).
+- **Fix:** `call --tool` validates and converts arguments as MCP does, before the function runs
+  (#76). Thanks to DX39062 (#299).
+
 ## 0.29.4 (2026-12-29)
 
 - **Docs:** Known limitations now points multipage apps and already-running apps to Streamlit's
