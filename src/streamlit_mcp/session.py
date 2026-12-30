@@ -47,8 +47,11 @@ class SessionManager:
         self._clock = clock
 
     @contextlib.contextmanager
-    def use(self, session_id: str) -> Iterator[Runtime]:
-        """The session's runtime, held exclusively for the duration of the ``with`` block."""
+    def use(self, session_id: str,
+            fresh: Optional[Callable[[], Runtime]] = None) -> Iterator[Runtime]:
+        """The session's runtime, held exclusively for the duration of the ``with`` block. With
+        ``fresh``, the session's runtime is first replaced by a new one from that factory (a
+        restart, as ``set_user`` does: a browser login starts a new session, #237)."""
         with self._lock:
             self._evict_locked(keep=session_id)
             entry = self._sessions.get(session_id)
@@ -60,8 +63,8 @@ class SessionManager:
                 # Created under the SESSION lock, not the map lock: building a runtime runs the app,
                 # and doing that under the map lock would stall every other session's first call.
                 # Two first-touch calls for one id both land here, and only the first builds it.
-                if entry.runtime is None:
-                    rt = self._factory()
+                if entry.runtime is None or fresh is not None:
+                    rt = (fresh or self._factory)()
                     rt.run()
                     entry.runtime = rt
                 yield entry.runtime
