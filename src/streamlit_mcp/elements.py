@@ -77,6 +77,10 @@ def _constraints(w: WidgetSnapshot) -> dict:
         c["accept_new_options"] = True
     if w.options is not None:
         c["options"] = list(w.options)
+    if w.max_selections:
+        c["max_selections"] = w.max_selections
+    if w.max_chars:
+        c["max_chars"] = w.max_chars
     # A select_slider's proto min/max/step/INT type count option INDICES, but set_widget takes the
     # options themselves, so they advertised bounds the write refuses (#125). Its options are its
     # whole domain.
@@ -245,6 +249,8 @@ def tool_schema_for(model: dict) -> dict:
     c = model.get("constraints", {})
     if kind in ("text_input", "text_area"):
         value = {"type": "string"}
+        if "max_chars" in c:
+            value["maxLength"] = c["max_chars"]
     elif kind == "slider" and "temporal" in c:
         temporal = c["temporal"]
         value = {"type": "string", "description": f"ISO {temporal} in the slider's local time"}
@@ -269,7 +275,9 @@ def tool_schema_for(model: dict) -> dict:
             items = {"type": "string"}
             if typed:
                 items = {"anyOf": [items, {"enum": typed}]}
-        value = {"type": "array", "items": items}
+        value = {"type": "array", "items": items, "uniqueItems": True}
+        if "max_selections" in c:
+            value["maxItems"] = c["max_selections"]
     elif kind in BUTTON_GROUP_KINDS:
         # Same option semantics as a selectbox/multiselect; which of the two it is depends on the
         # widget's selection_mode, and the value's shape is the signal for that (see
@@ -277,7 +285,7 @@ def tool_schema_for(model: dict) -> dict:
         # advertises an array of them, matching what set_widget will accept.
         value = _choice_value_schema(model, list(c.get("options", [])))
         if is_multi_choice(model):
-            value = {"type": "array", "items": value}
+            value = {"type": "array", "items": value, "uniqueItems": True}
     elif kind == "feedback":
         # A rating is an index into a fixed scale (thumbs 0-1, faces/stars 0-4). Advertising the
         # bound is what stops an agent sending a 5 to a 5-star widget — which AppTest stores rather
@@ -348,6 +356,8 @@ def tool_schema_for(model: dict) -> dict:
         # a one-element range) while set_widget reported success (#55). Advertise what the widget
         # actually holds: both handles, so a valid set can be constructed from what's advertised.
         value = {"type": "array", "items": value, "minItems": 2, "maxItems": 2}
+        if kind == "date_input":  # holds 0 or 1 dates until the user picks both (#78)
+            value["minItems"] = 0
     elif model.get("value") is None:
         value = _make_nullable(value)  # a value=None / index=None placeholder — see _make_nullable
     return {
