@@ -573,6 +573,9 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
     """``call``'s sequence, on the Engine or, when ``mcp`` is given, over MCP."""
     if args.tool:  # invoke a @mcp_tool semantic tool — the CLI counterpart of the MCP call
         try:
+            if args.widget_actions:  # they used to be dropped without a word (#99)
+                raise ValueError("--tool calls a function, not the app's widgets, so it can't be "
+                                 "combined with --set or --click; use a separate call")
             if mcp is None:
                 _engine(args)  # runs the app, registering its @mcp_tool definitions
             spec = next((s for s in registered_semantic_tools() if s.name == args.tool), None)
@@ -765,8 +768,8 @@ def adversarial_values(w: dict) -> list[tuple[Any, str]]:
 
     They are derived only from what the widget advertises (its ``value``, ``schema`` and
     ``constraints``), never from the write path being tested, so a value the write accepts is a
-    hole in what the agent was promised. A widget that advertises nothing to violate (a plain
-    text_input: ``max_chars`` isn't advertised, #97) gets no values and is skipped."""
+    hole in what the agent was promised. A widget that advertises nothing to violate (a
+    text_input without ``max_chars``) gets no values and is skipped."""
     kind, v = w["kind"], w.get("value")
     c = w.get("constraints") or {}
     schema = ((w.get("schema") or {}).get("properties") or {}).get("value") or {}
@@ -784,6 +787,9 @@ def adversarial_values(w: dict) -> list[tuple[Any, str]]:
         array = schema.get("type") == "array" and not pair
         if array:
             out.append(([opts[0], opts[0]], "a duplicate member"))
+            most = c.get("max_selections")
+            if most and len(opts) > most:
+                out.append((opts[:most + 1], "more than max_selections"))
         if kind == "multiselect" and c.get("accept_new_options"):
             return out  # An unlisted string is a valid new option.
         if array:
@@ -822,10 +828,11 @@ def adversarial_values(w: dict) -> list[tuple[Any, str]]:
             out.append((day.isoformat(), why))
         out.append(("not a date", "not a date"))
     elif kind == "time_input" and isinstance(v, str):
+        # Its picker also takes a typed time, so 09:07 on a 15-minute step is a value a human can
+        # enter (as with number_input, #281), but it has no seconds.
         now = _clock(v)
-        if now is not None and _num(step) and step >= 2:
-            t = (now + int(step) // 2) % 86400
-            out.append((f"{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}", "off the step grid"))
+        if now is not None:
+            out.append((f"{now // 3600:02d}:{now // 60 % 60:02d}:30", "has seconds"))
         out.append(("25:61", "not a time"))
     elif kind in ("text_input", "text_area") and _num(schema.get("maxLength")):
         out.append(("x" * (int(schema["maxLength"]) + 1), "longer than maxLength"))

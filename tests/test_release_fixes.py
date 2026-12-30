@@ -921,7 +921,9 @@ def test_range_widget_advertises_an_array_schema():
                for w in Engine(rt).list_widgets()["widgets"]}
     for ident in ("rng", "ssr", "dr"):
         assert schemas[ident]["type"] == "array", ident
-        assert schemas[ident]["minItems"] == schemas[ident]["maxItems"] == 2, ident
+        assert schemas[ident]["maxItems"] == 2, ident
+        # a half-picked date range is a value the widget reports and takes (#78)
+        assert schemas[ident]["minItems"] == (0 if ident == "dr" else 2), ident
     assert schemas["rng"]["items"]["type"] == "integer"  # an int range slider (#98)
     assert schemas["ssr"]["items"]["enum"] == ["s", "m", "l", "xl"]
     assert schemas["dr"]["items"]["format"] == "date"

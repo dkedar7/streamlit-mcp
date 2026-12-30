@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Fix:** a write that a browser user couldn't make is refused instead of being stored and reported
+  as a success. This covers a repeated `multiselect`/`pills`/`segmented_control` member (#89, #122),
+  more members than `max_selections`, which also made the widget disappear (#80), a slider between
+  its steps (#90), a range with its handles crossed (#101), text over `max_chars` (#97), seconds on
+  a `time_input` (#113), a number other than 0 or 1 for a checkbox (#119), and any write or click on
+  a disabled widget (#104). Values a user can type, such as 09:07 on a 15-minute `time_input`, are
+  still accepted, and so is a value the app itself set.
+- **New:** `max_selections` and `max_chars` are in `constraints` and in the write schema.
+- **Fix:** `check --adversarial` no longer fails an app because its `time_input` takes a time off
+  its step, which a user can type.
+- **Fix:** a date range's schema allows the 0 or 1 dates it holds while half-picked (#78).
+- **Fix:** `serve` exits with an error when the app file doesn't exist, instead of starting and
+  failing every call (#123).
+- **Fix:** `call --tool` refuses `--set` and `--click`, which it used to drop silently (#99).
+
 ## 0.30.0 (2026-12-30)
 
 - **Fix:** `selectbox`, `radio`, `multiselect`, `select_slider`, `pills` and `segmented_control`

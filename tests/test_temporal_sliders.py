@@ -40,7 +40,7 @@ def widget(engine, ident):
     ("day", "2026-06-01", "2026-06-15"),
     ("clock", "12:00:00", "13:00:00"),
     ("meeting", ["2026-06-01T09:00:00", "2026-06-01T10:00:00"],
-     ["2026-07-01T11:00:00", "2026-07-01T12:00:00"]),
+     ["2026-07-01T00:00:00", "2026-07-02T00:00:00"]),  # its step is one day
 ])
 def test_temporal_slider_round_trip(engine, ident, initial, new):
     entry = widget(engine, ident)

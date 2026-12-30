@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from streamlit_mcp.runtime import AppTestRuntime
 from streamlit_mcp.cli import NOT_AN_OPTION, adversarial_check, adversarial_values, main
 
 
@@ -75,11 +78,11 @@ def test_dates_and_times():
     assert _values(_w("date_input", ["2024-01-05", "2024-01-09"])) == {
         "an inverted range": ["2024-01-09", "2024-01-05"]}
     assert _values(_w("time_input", "09:00:00", {"step": 900})) == {
-        "off the step grid": "09:07:30", "not a time": "25:61"}
+        "has seconds": "09:00:30", "not a time": "25:61"}  # 09:07 can be typed into the picker
 
 
 def test_text_is_probed_only_when_a_limit_is_advertised():
-    assert adversarial_values(_w("text_input", "")) == []  # max_chars isn't advertised (#97)
+    assert adversarial_values(_w("text_input", "")) == []  # no max_chars
     assert _values(_w("text_area", "", schema={"type": "string", "maxLength": 3})) == {
         "longer than maxLength": "xxxx"}
 
@@ -199,7 +202,17 @@ def test_all_lists_the_widgets_with_nothing_to_probe(tmp_path, capsys):
     assert "Go" not in section
 
 
-def test_the_issues_app_fails(tmp_path, capsys):
+def test_the_issues_app_passes_now(tmp_path, capsys):
+    assert main(["check", _app(tmp_path, BUGGY), "--adversarial"]) == 0  # #89 and #90 are fixed
+
+
+@pytest.fixture
+def unguarded(monkeypatch):
+    """The write path without the guard, to show --adversarial still finds such holes."""
+    monkeypatch.setattr(AppTestRuntime, "_validate_reachable", lambda *a: None)
+
+
+def test_the_issues_app_fails(tmp_path, capsys, unguarded):
     app = _app(tmp_path, BUGGY)
     assert main(["check", app]) == 0  # the round trip alone is green
     capsys.readouterr()
@@ -211,7 +224,7 @@ def test_the_issues_app_fails(tmp_path, capsys):
     assert report["failed"] == 0  # the round-trip count is separate
 
 
-def test_over_mcp_gives_the_same_verdicts(tmp_path, capsys):
+def test_over_mcp_gives_the_same_verdicts(tmp_path, capsys, unguarded):
     app = _app(tmp_path, BUGGY + STRICT.replace("import streamlit as st\n", ""))
     assert main(["check", app, "--adversarial", "--json"]) == 1
     engine = {r["identifier"]: r["status"] for r in json.loads(capsys.readouterr().out)["adversarial"]}

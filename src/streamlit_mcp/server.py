@@ -8,6 +8,7 @@ plan's deferred open question; the isolation machinery itself is complete and te
 
 from __future__ import annotations
 
+import os
 import sys
 from typing import Any, Optional
 
@@ -312,6 +313,10 @@ def serve(app_path: str, transport: str = "stdio", host: str = "127.0.0.1",
         raise ValueError(f"--session-ttl must be a positive number of seconds, got {session_ttl}")
     if max_sessions is not None and max_sessions < 1:
         raise ValueError(f"--max-sessions must be at least 1, got {max_sessions}")
+    path = os.path.abspath(os.path.expanduser(app_path))
+    if not os.path.isfile(path):  # else it "starts" and every later tool call fails (#123)
+        raise ValueError(f"App file not found at {path}. A relative path is resolved against the "
+                         f"current directory, {os.getcwd()}.")
     auth = None
     if transport in ("http", "sse"):
         auth = bearer_auth(guard)

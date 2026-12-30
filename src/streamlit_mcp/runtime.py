@@ -408,6 +408,8 @@ class WidgetSnapshot:
     # disabled=True), which a browser user can't edit (#223).
     disabled_columns: Optional[list] = None
     accept_new_options: bool = False
+    max_selections: Optional[int] = None  # multiselect: how many members it takes (#80)
+    max_chars: Optional[int] = None  # text_input/text_area (#97)
 
 
 @dataclass
@@ -857,6 +859,8 @@ class AppTestRuntime:
                            self._widget_id(el), getattr(el, "value", None)))),
                 options=list(getattr(el, "options", []) or []) or None,
                 accept_new_options=bool(getattr(el, "accept_new_options", False)),
+                max_selections=self._limit(el, "max_selections"),
+                max_chars=self._limit(el, "max_chars"),
                 # A feedback widget carries no min/max of its own; its bounds are the option count
                 # implied by its style, so they're derived and advertised like any other range.
                 min=0 if kind == "feedback" else self._value_bound(kind, el, "min"),
@@ -1258,6 +1262,7 @@ class AppTestRuntime:
         if kind == "data_editor":
             self._edit_table(identifier, el, value)
             return
+        self._refuse_disabled(kind, el)
         coerced = self._coerce(kind, value, el)
         form = self._form_id(el)
         if kind in BUTTON_GROUP_KINDS and coerced is None and el.proto.required:
@@ -1307,6 +1312,97 @@ class AppTestRuntime:
         self._validate_range(kind, el, value)
         self._validate_color(kind, value)
         self._validate_feedback(kind, identifier, el, value)
+        self._validate_reachable(kind, identifier, el, value)
+
+    @staticmethod
+    def _limit(el, name: str) -> Optional[int]:
+        """A proto limit such as max_chars, where 0 means the app set none."""
+        return getattr(getattr(el, "proto", None), name, 0) or None
+
+    @staticmethod
+    def _refuse_disabled(kind: str, el) -> None:
+        """AppTest before ~1.64 lets a disabled widget be written and clicked (#104)."""
+        if getattr(getattr(el, "proto", None), "disabled", False):
+            raise RuntimeError_(f"Cannot update a disabled {kind} widget. A browser user cannot "
+                                "interact with a disabled widget.")
+
+    @classmethod
+    def _validate_reachable(cls, kind: str, identifier: str, el, value: Any) -> None:
+        """Reject a value of the right type that no browser user could enter.
+
+        AppTest stores these, so the app computed on an impossible state while the write reported
+        success: a member picked twice (#89, #122), more members than max_selections (#80, which
+        also made the app raise and drop the widget), a range with its handles crossed (#101), a
+        slider between its stops (#90), text past max_chars (#97, silently cut), and seconds on a
+        time_input (#113, silently dropped).
+
+        Not here, because a browser user can type them: a number_input off its step (#281) and a
+        time_input off its step (its picker takes typed times). A widget's current value always
+        passes, since the app may have set it to something a user couldn't."""
+        many = isinstance(value, (list, tuple))
+        now = cls._reported(kind, el, getattr(el, "value", None))
+        if value == now or (many and isinstance(now, (list, tuple)) and list(value) == list(now)):
+            return
+
+        def refuse(why: str) -> None:
+            raise RuntimeError_(f"{_display(value)} is not a value {kind} {identifier!r} can hold: "
+                                f"{why}")
+
+        if many and (kind == "multiselect" or kind in BUTTON_GROUP_KINDS):
+            members = [str(v) for v in value]
+            if len(set(members)) < len(members):
+                refuse("each option can be picked once")
+            limit = cls._limit(el, "max_selections")
+            if limit and len(members) > limit:
+                refuse(f"it takes at most {limit}")
+        elif many and len(value) == 2:
+            low, high = value
+            if kind == "select_slider":
+                options = [str(o) for o in el.options]
+                low, high = options.index(str(low)), options.index(str(high))
+            try:
+                crossed = low > high
+            except TypeError:  # not comparable: leave it to AppTest, as _validate_range does
+                crossed = False
+            if crossed:
+                refuse("a range is [low, high]")
+        if kind == "slider":
+            for v in (value if many else [value]):
+                cls._validate_stop(el, v, refuse)
+        elif kind in ("text_input", "text_area"):
+            limit = cls._limit(el, "max_chars")
+            if limit and len(value) > limit:
+                raise RuntimeError_(f"{kind} {identifier!r} takes at most {limit} characters "
+                                    f"(max_chars); got {len(value)}")
+        elif kind == "time_input" and isinstance(value, datetime.time):
+            if value.second or value.microsecond:
+                refuse("it has no seconds; send HH:MM")
+
+    @classmethod
+    def _validate_stop(cls, el, value: Any, refuse) -> None:
+        """A slider can only be dragged to ``min + n * step``, or to its max."""
+        low, high = cls._value_bound("slider", el, "min"), cls._value_bound("slider", el, "max")
+        step = cls._numeric_bound(el, "step")
+        if low is None or not step or step <= 0:
+            return
+
+        def number(v: Any) -> Any:  # temporal sliders step in wall-clock microseconds
+            if isinstance(v, datetime.time):
+                v = datetime.datetime.combine(datetime.date(1970, 1, 1), v)
+            elif isinstance(v, datetime.date) and not isinstance(v, datetime.datetime):
+                v = datetime.datetime.combine(v, datetime.time())
+            if isinstance(v, datetime.datetime):
+                gap = v.replace(tzinfo=None) - datetime.datetime(1970, 1, 1)
+                return gap // datetime.timedelta(microseconds=1)
+            return v
+
+        start, at = number(low), number(value)
+        stops = (at - start) / step
+        if high is not None and at == number(high):
+            return
+        if abs(stops - round(stops)) > 1e-6 * max(1.0, abs(stops) * 1e-3):
+            size = (datetime.timedelta(microseconds=step) if start is not low else step)
+            refuse(f"it moves in steps of {size} from {_display(low)}")
 
     @staticmethod
     def _form_id(el) -> str:
@@ -1543,6 +1639,7 @@ class AppTestRuntime:
         kind, el = self._find(identifier)
         if kind != "button":
             raise RuntimeError_(f"{identifier!r} is not a button")
+        self._refuse_disabled(kind, el)
         form = self._form_id(el)
         held = self._pending_forms.pop(form, {}) if form else {}
         clear_groups = []
@@ -1943,7 +2040,7 @@ class AppTestRuntime:
     def _to_bool(cls, kind: str, value: Any) -> bool:
         if isinstance(value, bool):
             return value
-        if isinstance(value, int):  # 0/1 from a JSON number
+        if isinstance(value, int) and value in (0, 1):  # from a JSON number; 2 isn't one (#119)
             return bool(value)
         if isinstance(value, str):
             v = cls._BOOL_STRINGS.get(value.strip().lower())
