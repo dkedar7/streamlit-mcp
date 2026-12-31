@@ -48,7 +48,9 @@ def test_an_app_whose_widgets_all_round_trip_passes(tmp_path, capsys):
     out = capsys.readouterr().out
     for name in ("Name", "Age", "Day", "Tags"):
         assert f"{name}" in out
-    assert "FAIL" not in out and "Go" not in out  # skipped widgets are hidden by default
+    listed, _, gaps = out.partition("Not checked:")
+    assert "FAIL" not in out and "Go" not in listed  # a skipped widget has no row by default,
+    assert "Go" in gaps and "Locked" in gaps  # but the report says it was skipped (#292)
     assert "All 4 settable widgets accept the value they report." in out
 
 

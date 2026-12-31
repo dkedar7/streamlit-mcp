@@ -135,7 +135,8 @@ def test_over_mcp_a_result_that_breaks_the_output_schema_fails(tmp_path, capsys)
 def test_skipped_tools_are_listed_only_with_all(tmp_path, capsys):
     app = _app(tmp_path, MIXED)
     main(["check", app])
-    assert "needs" not in capsys.readouterr().out
+    listed, _, gaps = capsys.readouterr().out.partition("Not checked:")
+    assert "needs" not in listed and "needs" in gaps
     main(["check", app, "--all"])
     out = capsys.readouterr().out
     assert "mcp_tool      needs          SKIP" in out

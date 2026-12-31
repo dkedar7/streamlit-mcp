@@ -72,7 +72,8 @@ series stays in `data`). A native chart of several series reads
 columns, keeps the app's column names. So every chart also carries `fields`, which names the
 record key for its x-axis, series and plotted value, or `null` where it has none:
 `{"x": "x", "series": null, "value": "revenue"}` for one series. `--read` prints the summary;
-`--json` and MCP include `data` and `fields`. Pyplot, maps and images are not captured.
+`--json` and MCP include `data` and `fields`. Images, pyplot figures and maps
+appear in their place on the page as kind `not_captured`, with the element's name as the text.
 
 An `st.plotly_chart` is a `chart` output too, read from the figure itself (plotly isn't needed by
 streamlit-mcp). Each scatter, line, area or bar trace is a series, and its records read
@@ -309,9 +310,25 @@ $ streamlit-mcp check app.py
 
 A widget fails when the write is refused, when it makes the app raise, or when the value read
 back differs. Writing a widget's own value changes nothing, so the check is safe on any app;
-buttons are skipped (`--all` lists them, and disabled widgets). It exits 1 if a widget fails or
+buttons and disabled widgets are skipped (`--all` gives them a row). It exits 1 if a widget fails or
 the app raises, so it works as a CI step. `--json` prints `{results: [{identifier, kind, status,
 detail}], checked, failed, exception}`, and `--user`/`--context` work as for `inspect`.
+
+A pass covers only what was checked, so `check` ends by naming the rest: inputs streamlit-mcp can't
+drive, buttons without `--click`, and pages other than the landing one. With `--probe` it also names
+widgets that appeared only after a change. Without it, `check` can't know about those. `--json` has
+the same list as `not_checked`, and the exit code doesn't depend on it.
+
+```text
+$ streamlit-mcp check app.py --probe
+All 1 settable widgets accept the value they report.
+Advertised values (--probe):
+  radio         Mode           PASS  accepted 2 advertised values
+All 1 probed widgets take the values they advertise.
+Not checked:
+  st.chat_input, st.file_uploader: not supported
+  Depth: appears when Mode='advanced'
+```
 
 `--probe` also sends each widget the values it advertises: every option (20 spread over a longer
 list, and it says so), both ends of a number, date or range, on and off for a checkbox, and `null`
@@ -456,6 +473,6 @@ there's none), `redacted_keys`, the *names* of the `--user` and `--context` keys
 `set_user` is available. It never returns their values or the bearer token.
 
 A `--set` value is JSON-parsed for typed widgets (so `Age=5` is a number, `Tags=["a","b"]` a
-list, `Agree=true` a boolean), but for a `text_input`/`text_area` it's stored **literally** — so
+list, `Agree=true` a boolean; `Tags=[a, b]` works too unless an item contains a comma), but for a `text_input`/`text_area` it's stored **literally** — so
 `Comment=true` is the string `"true"`, not the boolean — matching what the same value stores over
 MCP.

@@ -2,7 +2,19 @@
 
 ## Unreleased
 
-- **Changed:** Missing widget errors list up to 20 available identifiers and suggest a close match in the CLI and MCP (#152).
+- **Changed:** an error for a widget that isn't there lists up to 20 available identifiers and
+  suggests a close match, on the CLI and over MCP (#152). By @SuNeK9 in #311.
+- **New:** `check` ends with what it did *not* check: inputs it can't drive, buttons without
+  `--click`, pages other than the landing one, and, with `--probe`, widgets that appear only after a
+  change (#292). `--json` has it as `not_checked`. The exit code is unchanged.
+- **New:** outputs no longer drop what the app displays. A handled `st.exception` (#87), `st.latex`
+  and `st.progress` are read, and anything else, such as an image or a map, is listed in its place
+  as `not_captured` with its name (#92).
+- **New:** `get_layout` widgets carry the same `schema` as `list_widgets`, so one call is enough to
+  write to them (#105).
+- **Fix:** `--set "Dates=[2026-01-01, 2026-01-31]"` and `--set "Tags=[a, b]"` work without quotes
+  around the items (#93), and `--set` reaches a widget whose label contains `=` (#127).
+- **Fix:** `live()`'s own `_smcp_live_v` key no longer shows in the app's `session_state` (#77).
 - **New:** `--timeout SECONDS` on `serve`, `config`, `inspect`, `call` and `check` sets how long one
   run of the app may take (#142). The default is now 120 seconds, up from a fixed 30, which a first
   run after installing could pass on imports alone. The error names the flag.

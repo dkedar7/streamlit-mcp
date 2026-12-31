@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import datetime
+import os
 import re
 from typing import Any
 
@@ -419,6 +420,20 @@ def detect_unsupported_source(source: str) -> list[dict]:
          "reason": f"st.{name} is not supported in v1; drive it another way or extend coverage"}
         for name in _unsupported_names(source)
     ]
+
+
+def other_pages(app_path: str) -> bool:
+    """Whether the app has pages beyond the landing one, which is all AppTest opens (#115)."""
+    pages = os.path.join(os.path.dirname(os.path.abspath(app_path)), "pages")
+    try:
+        with open(app_path, "r", encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+               and n.func.attr == "navigation" for n in ast.walk(tree)):
+            return True
+        return any(name.endswith(".py") and name != "__init__.py" for name in os.listdir(pages))
+    except (OSError, SyntaxError, ValueError):
+        return False
 
 
 def detect_unsupported(app_path: str) -> list[dict]:

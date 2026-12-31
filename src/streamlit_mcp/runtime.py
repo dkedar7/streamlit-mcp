@@ -292,18 +292,31 @@ _FEEDBACK_OPTION_COUNTS = {"THUMBS": 2, "FACES": 5, "STARS": 5}
 # DATA kinds carry the results an app reports through (a metric on a dashboard, a table of rows,
 # a JSON payload) rather than through markdown.
 #
-# `exception` is deliberately NOT here. An *uncaught* crash renders as an `exception` element too,
+# `exception` is deliberately NOT here; snapshot() handles it. An *uncaught* crash renders as an `exception` element too,
 # indistinguishable from a deliberate st.exception(e), so including it would duplicate the crash
 # into `outputs` — and the crash already has its own dedicated surface, the snapshot's `exception`
 # field (#27/#58/#64). One surface per fact.
 OUTPUT_KINDS = (
     # prose
-    "title", "header", "subheader", "markdown", "caption", "text",
+    "title", "header", "subheader", "markdown", "caption", "text", "latex",
     # status — what the app says about what just happened
     "success", "error", "warning", "info", "toast",
     # data — results reported as something other than prose
     "metric", "code", "json", "dataframe", "table",
 )
+
+# Rendered elements that show the user nothing to read.
+_DECORATION = {"divider", "balloons", "snow", "empty", "space", "skeleton", "logo", "spinner"}
+# Inputs are reported as widgets, or by elements.detect_unsupported, so they aren't outputs too.
+_UNDRIVEN_INPUTS = {"button_group", "form_submit_button", "file_uploader", "camera_input",
+                    "audio_input", "chat_input", "download_button", "link_button", "page_link"}
+# Protobuf names that differ from what an app author calls the element.
+_ELEMENT_NAMES = {"imgs": "image", "deck_gl_json_chart": "map", "iframe": "embedded page",
+                  "help_info": "help", "component_instance": "custom component",
+                  "bidi_component": "custom component"}
+
+# live()'s own bookkeeping key. It has to sit in the app's session_state, but it isn't the app's (#77).
+LIVE_VERSION_KEY = "_smcp_live_v"
 
 # An output's text becomes agent context, and some kinds are unbounded: st.json serializes a whole
 # structure (a 2000-element list is ~11 KB), where a DataFrame self-truncates through pandas. Cap
@@ -934,6 +947,7 @@ class AppTestRuntime:
             for kind, idx, el in self._iter_widgets()
         ]
         outputs: list[OutputSnapshot] = []
+        crash = self._crash_element()
         for el in self._walk():
             kind = getattr(el, "type", None)
             if kind == "dataframe" and self._editing_mode(el) in _EDITABLE_MODES:
@@ -949,6 +963,17 @@ class AppTestRuntime:
                 outputs.append(self._chart_output(el))
             elif kind == "plotly_chart":
                 outputs.append(self._plotly_output(el))  # (#229)
+            elif kind == "exception":
+                if el is not crash:  # an error the app handled and chose to show (#87)
+                    outputs.append(OutputSnapshot(kind="exception", text=self._error_text(el)))
+            elif kind == "progress":
+                proto = getattr(el, "proto", None)
+                text = f"{getattr(proto, 'value', '?')}% {getattr(proto, 'text', '')}".strip()
+                outputs.append(OutputSnapshot(kind="progress", text=text))
+            elif not (kind is None or hasattr(el, "children") or kind in _DECORATION
+                      or kind in SUPPORTED_KINDS or kind in _UNDRIVEN_INPUTS):
+                # Say that something is there, in its place on the page, rather than drop it (#92).
+                outputs.append(OutputSnapshot(kind="not_captured", text=self._element_name(el)))
         # st.toast is the app's answer to an action ("Saved!") and renders in the event block,
         # outside the sidebar/main tree _walk covers — so it was dropped on every surface even
         # though AppTest exposes it (#170). It floats over the page rather than sitting at a
@@ -963,6 +988,29 @@ class AppTestRuntime:
             session_state=self._session_state(),
             exception=self.app_exception(),
         )
+
+    @classmethod
+    def _error_text(cls, el) -> str:
+        """An st.exception box as its heading reads: ``ValueError: message``."""
+        message = str(getattr(el, "value", "") or "")
+        name = str(getattr(getattr(el, "proto", None), "type", "") or "")
+        return cls._truncate(": ".join(part for part in (name, message) if part))
+
+    @classmethod
+    def _element_name(cls, el) -> str:
+        """What an uncaptured element is, with its caption if it's an image that has one."""
+        name = _ELEMENT_NAMES.get(el.type, el.type)
+        try:
+            proto = el.proto
+            images = getattr(proto, "imgs", None)
+            if images is not None:  # the ImageList proto, or the element wrapping it
+                images = getattr(images, "imgs", images)
+                captions = [i.caption for i in images if i.caption]
+                if captions:
+                    return cls._truncate(f"{name}: {'; '.join(captions)}")
+        except Exception:
+            pass  # a caption is a bonus; the element itself is still reported
+        return name
 
     @classmethod
     def _output_text(cls, kind: str, el) -> Optional[str]:
@@ -1279,7 +1327,23 @@ class AppTestRuntime:
         return {
             k: v for k, v in state.items()
             if not (isinstance(k, str) and k.startswith("FormSubmitter:"))
+            and k != LIVE_VERSION_KEY
         }
+
+    def _last_element(self):
+        """The last element the script rendered, or None."""
+        last = None
+        for el in self._walk():
+            # The roots themselves are yielded before their children, so they never stand as the
+            # final element — skipping them keeps an empty sidebar from masking a real crash.
+            if getattr(el, "type", None) not in _ROOT_BLOCKS:
+                last = el
+        return last
+
+    def _crash_element(self):
+        """The exception element app_exception() reports as the crash, if there is one."""
+        last = self._last_element() if self._compile_error is None else None
+        return last if getattr(last, "type", None) == "exception" else None
 
     def app_exception(self) -> Optional[str]:
         """The app's *uncaught* exception, if it crashed — not every exception it displays.
@@ -1308,12 +1372,7 @@ class AppTestRuntime:
         exc = getattr(self.at, "exception", None)
         if not exc:
             return None
-        last = None
-        for el in self._walk():
-            # The roots themselves are yielded before their children, so they never stand as the
-            # final element — skipping them keeps an empty sidebar from masking a real crash.
-            if getattr(el, "type", None) not in _ROOT_BLOCKS:
-                last = el
+        last = self._last_element()
         if last is not None and getattr(last, "type", None) != "exception":
             return None  # the script ran past every exception it rendered — all deliberate
         if last is not None:

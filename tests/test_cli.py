@@ -50,7 +50,7 @@ def test_compile_error_text_reports_once_without_traceback(tmp_path):
     app.write_text('st.title("Hello"\n', encoding="utf-8")
     result = subprocess.run(
         [sys.executable, "-m", "streamlit_mcp.cli", "inspect", str(app)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0  # non-strict
     assert "exception: SyntaxError" in result.stdout
