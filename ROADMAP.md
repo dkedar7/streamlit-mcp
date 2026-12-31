@@ -21,18 +21,16 @@ Ordered by how much each item helps a new user choose streamlit-mcp and succeed 
 now has its [own agent API](docs/which-one.md), so what it doesn't do comes first: checking and
 testing apps, named tools, guardrails, and working without a running server.
 
-1. **An app to try in the first minute.** The README's first commands use an `app.py` it never
-   shows. Add one small example app, and say which command to run first. (#162)
-2. **Real apps run unchanged.** Pass `st.secrets` values without a secrets file (#138).
-3. **`check` as an app's CI test.** Assertions on outputs and state (#143), and a copy-paste GitHub
+1. **Real apps run unchanged.** Pass `st.secrets` values without a secrets file (#138).
+2. **`check` as an app's CI test.** Assertions on outputs and state (#143), and a copy-paste GitHub
    Actions example.
-4. **Named tools that drive the app.** Let an `@mcp_tool` set widgets and click, so one call can do
+3. **Named tools that drive the app.** Let an `@mcp_tool` set widgets and click, so one call can do
    a whole task (#157).
-5. **Guardrails a client can see.** Mark which tools only read (#154).
-6. **Errors an agent can act on.** The exception's type and line (#165), and the available names when
-   a widget isn't found (#152).
-7. **Chat apps.** Drive `st.chat_input` (#81) and report who said what (#144).
-8. **Pages and full tables.** Streamlit's own API already does both, so these matter mainly to
+4. **Guardrails a client can see.** Mark which tools only read (#154).
+5. **Errors an agent can act on.** The exception's type and line (#165), and a code
+   a client can act on (#126).
+6. **Chat apps.** Drive `st.chat_input` (#81) and report who said what (#144).
+7. **Pages and full tables.** Streamlit's own API already does both, so these matter mainly to
    people using streamlit-mcp for its other features. (#115, #132)
 
 ## Decided

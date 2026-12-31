@@ -11,14 +11,18 @@ whether an agent can work every widget. **No browser automation**, and no change
 ```bash
 pip install streamlit-mcp          # or run with no install via: uvx streamlit-mcp ...
 
+# no app handy? write a small one to app.py
+streamlit-mcp example
+
+# use it from the terminal, as an agent would
+streamlit-mcp inspect app.py
+streamlit-mcp call app.py --set "Name=Ada" --click "Save"
+
 # serve an app over MCP (stdio for local clients)
 streamlit-mcp serve app.py
 # ...or HTTP/SSE on loopback for local networked agents
 streamlit-mcp serve app.py --transport http --port 8000
 
-# drive it yourself from the terminal (same engine the agent uses)
-streamlit-mcp inspect app.py
-streamlit-mcp call app.py --set "Name=agent" --click "Save" --read
 # preflight: can an agent set every widget to the value it reports? (exit 1 if not)
 streamlit-mcp check app.py
 # also try every option and both ends of every range (fires the app's callbacks)
