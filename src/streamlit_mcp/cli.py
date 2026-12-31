@@ -492,6 +492,30 @@ def norm_pkg(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def cmd_example(args: argparse.Namespace) -> int:
+    """Write the example app and say what to run on it (#162). It never replaces a file."""
+    target = Path(args.path).expanduser()
+    source = Path(__file__).with_name("example_app.py").read_text(encoding="utf-8")
+    try:
+        with open(target, "x", encoding="utf-8") as fh:
+            fh.write(source)
+    except FileExistsError:
+        print(f"{target} already exists; name another file, e.g. "
+              f"streamlit-mcp example signup.py", file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"couldn't write {target}: {e.strerror}", file=sys.stderr)
+        return 1
+    app = f'"{args.path}"' if " " in args.path else args.path
+    print(f"Wrote {target}, a small signup app. Try:\n"
+          f"  streamlit-mcp inspect {app}\n"
+          f"  streamlit-mcp call {app} --set Name=Ada --set Plan=Pro --click Save\n"
+          f"  streamlit-mcp check {app} --probe\n"
+          f"Then connect it to your agent:\n"
+          f"  streamlit-mcp config {app}")
+    return 0
+
+
 def cmd_config(args: argparse.Namespace) -> int:
     """Print ready-to-paste MCP client wiring for an app, with its path made absolute (#190).
 
@@ -1597,6 +1621,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_set_user_flag(p_config)
     p_config.set_defaults(func=cmd_config)
 
+    p_example = sub.add_parser("example", help="write a small example app to try the commands on")
+    p_example.add_argument("path", nargs="?", default="app.py",
+                           help="the file to write (default: app.py); an existing file is kept")
+    p_example.set_defaults(func=cmd_example)
+
     p_inspect = sub.add_parser("inspect", help="print the app's widgets")
     p_inspect.add_argument("app")
     p_inspect.add_argument("--layout", action="store_true", help="full layout (outputs, state, unsupported)")
@@ -1670,7 +1699,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     _force_utf8_output()
     _quiet_bare_mode_warning()
     args = build_parser().parse_args(argv)
-    if args.func is cmd_config:  # it only prints a command; that command sets the directory
+    if args.func in (cmd_config, cmd_example):  # neither runs an app, so neither needs its folder
         return args.func(args)
     try:
         with _in_app_directory(args):

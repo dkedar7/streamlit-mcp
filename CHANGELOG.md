@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **New:** `streamlit-mcp example` writes a small app to `app.py` and prints what to run on it, so
+  the README's first commands work as written (#162). It never replaces a file.
 - **Changed:** an error for a widget that isn't there lists up to 20 available identifiers and
   suggests a close match, on the CLI and over MCP (#152). By @SuNeK9 in #311.
 - **New:** `check` ends with what it did *not* check: inputs it can't drive, buttons without
