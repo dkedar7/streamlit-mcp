@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime
+import difflib
 import functools
 import io
 import json
@@ -395,6 +396,19 @@ class RuntimeError_(Exception):
 
 class WidgetNotFound(RuntimeError_):
     """Raised when an identifier matches no widget."""
+
+    @classmethod
+    def for_identifier(cls, identifier: object, available: list[str]) -> WidgetNotFound:
+        message = f"no widget matching {identifier!r}."
+        if isinstance(identifier, str):
+            matches = difflib.get_close_matches(identifier, available, n=1)
+            if matches:
+                message += f" Did you mean {matches[0]!r}?"
+        limit = 20
+        message += f" Available identifiers: {available[:limit]!r}"
+        if len(available) > limit:
+            message += f" (and {len(available) - limit} more)"
+        return cls(message + ".")
 
 
 def advertised_identifier(kind: str, index: int, key: Optional[str], label: Optional[str]) -> str:
@@ -2017,29 +2031,29 @@ class AppTestRuntime:
 
     def _find(self, identifier: str):
         self._ensure()
-        # A non-string identifier (None, an int, ...) can't name a widget — reject it cleanly up
-        # front. Otherwise None would wrongly match a keyless widget's missing key in the fallback
-        # pass instead of giving a clean WidgetNotFound. An agent that omits/nulls the identifier should get a
-        # normal "not found", not a crash.
-        if not isinstance(identifier, str):
-            raise WidgetNotFound(f"no widget matching {identifier!r}")
+        is_string = isinstance(identifier, str)
+        available = []
         # An advertised identifier always means the widget it was advertised for: match each
         # widget against its OWN advertised handle (key, else label, else ``kind[index]``), via the
         # same document-order walk and the same rule snapshot() uses, so list_widgets -> set_widget
         # round-trips (#41). Before, a keyed widget was also matched by its label, so a keyed
         # text_input labelled "Search" shadowed a button advertised as "Search" (#186).
         for kind, idx, el in self._iter_widgets():
-            if advertised_identifier(kind, idx, getattr(el, "key", None),
-                                     getattr(el, "label", None)) == identifier:
+            handle = advertised_identifier(kind, idx, getattr(el, "key", None),
+                                           getattr(el, "label", None))
+            if is_string and handle == identifier:
                 return kind, el
+            available.append(handle)
         # Otherwise a key, then a label, still reaches a widget no handle was advertised for
         # under that name — the long-standing convenience of naming a keyed widget by its label.
-        for by in ("key", "label"):
-            for kind in SUPPORTED_KINDS:
-                for el in getattr(self.at, kind, []):
-                    if getattr(el, by, None) == identifier:
-                        return kind, el
-        raise WidgetNotFound(f"no widget matching {identifier!r}")
+        # Never let None match a missing key or label.
+        if is_string:
+            for by in ("key", "label"):
+                for kind in SUPPORTED_KINDS:
+                    for el in getattr(self.at, kind, []):
+                        if getattr(el, by, None) == identifier:
+                            return kind, el
+        raise WidgetNotFound.for_identifier(identifier, available)
 
     @staticmethod
     def _to_date(value: Any) -> Any:

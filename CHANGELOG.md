@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Changed:** Missing widget errors list up to 20 available identifiers and suggest a close match in the CLI and MCP (#152).
 - **New:** `--timeout SECONDS` on `serve`, `config`, `inspect`, `call` and `check` sets how long one
   run of the app may take (#142). The default is now 120 seconds, up from a fixed 30, which a first
   run after installing could pass on imports alone. The error names the flag.
