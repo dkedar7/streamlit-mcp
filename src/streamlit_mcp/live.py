@@ -29,8 +29,11 @@ from typing import Any, Optional, Protocol, runtime_checkable
 
 import streamlit as st
 
-# Internal session_state key holding the store version this session has adopted.
-_VKEY = "_smcp_live_v"
+from .runtime import LIVE_VERSION_KEY
+
+# Internal session_state key holding the store version this session has adopted. The runtime
+# leaves it out of what an agent reads.
+_VKEY = LIVE_VERSION_KEY
 
 
 def _encode(o: Any) -> dict:

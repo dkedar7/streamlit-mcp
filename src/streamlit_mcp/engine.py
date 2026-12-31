@@ -54,7 +54,7 @@ class Engine:
     def get_layout(self) -> dict:
         snap = self.rt.snapshot()
         out: dict = {
-            "widgets": self._visible_widgets(snap),
+            "widgets": self._visible_widgets(snap, with_schema=True),
             "outputs": outputs_to_list(snap),
             "session_state": self._visible_state(snap),
         }

@@ -197,7 +197,7 @@ def test_an_app_that_rejects_every_probe_passes(tmp_path, capsys):
 
 def test_all_lists_the_widgets_with_nothing_to_probe(tmp_path, capsys):
     assert main(["check", _app(tmp_path, STRICT), "--adversarial", "--all"]) == 0
-    section = capsys.readouterr().out.split("Out-of-domain")[1]
+    section = capsys.readouterr().out.split("Out-of-domain")[1].split("Not checked:")[0]
     assert "Name" in section and "advertises no constraint to violate" in section
     assert "Go" not in section
 

@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional
 from pydantic_core import to_jsonable_python
 
 from .decorator import registered_semantic_tools
+from .elements import other_pages
 from .engine import Engine, guard_semantic_tool
 from .guardrails import Guardrails
 from .runtime import (CONTEXT_FIELDS, DEFAULT_TIMEOUT, SUPPORTED_KINDS, AppTestRuntime,
@@ -241,7 +242,31 @@ def _resolve_value(w: Optional[dict], raw: str) -> Any:
         return raw
     if any(raw == str(o) for o in w.get("constraints", {}).get("options") or ()):
         return raw
-    return _parse_value(raw)
+    value = _parse_value(raw)
+    if value == raw and raw.strip().startswith("[") and raw.strip().endswith("]") and _takes_list(w):
+        return _bare_list(raw, w)
+    return value
+
+
+def _takes_list(w: dict) -> bool:
+    return w["kind"] == "multiselect" or isinstance(w.get("value"), list)
+
+
+def _bare_list(raw: str, w: dict) -> list:
+    """``[a, b]`` or ``[2026-01-01, 2026-01-31]`` as a list (#93). It isn't JSON without quotes
+    around each item, but it's what people type, and what's left once a shell such as PowerShell
+    has removed the quotes. An item with a comma in it still needs them."""
+    options = {str(o) for o in w.get("constraints", {}).get("options") or ()}
+    items = [i.strip() for i in raw.strip()[1:-1].split(",") if i.strip()]
+    return [i if i in options else _parse_value(i) for i in items]
+
+
+def _split_target(item: str, targets: dict[str, dict]) -> tuple[str, str]:
+    """``identifier=value`` split where the left side names a widget, so an identifier containing
+    ``=`` works (#127). The first such split wins; with none, the first ``=``."""
+    cuts = [i for i, c in enumerate(item) if c == "="]
+    cut = next((i for i in cuts if item[:i].strip() in targets), cuts[0])
+    return item[:cut].strip(), item[cut + 1:]
 
 
 def _report_exception(exception: Optional[str], args: argparse.Namespace) -> int:
@@ -687,10 +712,10 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
                 continue
             if "=" not in item:
                 raise ValueError(f"--set expects 'identifier=value', got {item!r}")
-            ident, raw = item.split("=", 1)
-            ident = ident.strip()
             # An earlier action can reveal the widget, so resolve against the current app.
-            eng.set_widget(ident, _resolve_value(_set_targets(eng).get(ident), raw))
+            targets = _set_targets(eng)
+            ident, raw = _split_target(item, targets)
+            eng.set_widget(ident, _resolve_value(targets.get(ident), raw))
         # --read prints everything read_output returns, session_state included, as --json and MCP
         # do (#149); so --read --state means both, not "--state wins" (#270).
         state_only = args.state and not args.read
@@ -1033,7 +1058,9 @@ def probe_check(eng: Any, fresh: Callable[[], Any]) -> list[dict]:
     can't see any of these: it only resends the value the widget already has. Each widget starts
     from a fresh session, and so does the value after a failed one."""
     rows = []
-    for w in eng.list_widgets()["widgets"]:
+    widgets = eng.list_widgets()["widgets"]
+    known = {(w["kind"], w["identifier"]) for w in widgets}
+    for w in widgets:
         if w.get("action"):
             continue
         ident, kind = w["identifier"], w["kind"]
@@ -1044,7 +1071,7 @@ def probe_check(eng: Any, fresh: Callable[[], Any]) -> list[dict]:
             rows.append({**row, "status": "skip",
                          "detail": skip or "advertises no values to try", "probes": []})
             continue
-        probes, session = [], None
+        probes, session, reveals = [], None, []
         for value in values:
             session = session or fresh()
             before = session.read_output().get("exception")
@@ -1055,7 +1082,13 @@ def probe_check(eng: Any, fresh: Callable[[], Any]) -> list[dict]:
                 problem = f"refused: {e}"
             else:
                 after = session.read_output().get("exception")
-                back = next((x for x in session.list_widgets()["widgets"]
+                now = session.list_widgets()["widgets"]
+                for x in now:
+                    if (x["kind"], x["identifier"]) not in known:
+                        known.add((x["kind"], x["identifier"]))
+                        reveals.append({"identifier": x["identifier"], "kind": x["kind"],
+                                        "value": value})
+                back = next((x for x in now
                              if x["identifier"] == ident and x["kind"] == kind), None)
                 if after and after != before:
                     problem = f"made the app raise: {after}"
@@ -1077,8 +1110,38 @@ def probe_check(eng: Any, fresh: Callable[[], Any]) -> list[dict]:
         if note:
             detail += f" ({note})"
         rows.append({**row, "status": "fail" if bad else "pass", "detail": detail,
-                     "probes": probes})
+                     "probes": probes, "reveals": reveals})
     return rows
+
+
+def not_checked(app: str, eng: Any, results: list[dict], tools: list[dict],
+                probe: list[dict]) -> list[dict]:
+    """What a passing ``check`` says nothing about, as ``{name, reason}``, so a green CI step
+    can't be read as covering all of the app (#292). A widget that appears only after a change is
+    known only when ``--probe`` made that change."""
+    out = [{"name": r["identifier"], "reason": r["detail"]}
+           for r in results if r["status"] == "skip"]
+    out += [{"name": r["name"], "reason": r["detail"]} for r in tools if r["status"] == "skip"]
+    out += [{"name": f"st.{u['element']}", "reason": "not supported"}
+            for u in eng.get_layout().get("unsupported") or []
+            if u["element"] != "chat_message"]  # a container: what's inside it is read
+    out += [{"name": x["identifier"], "reason": f"appears when {r['identifier']}={x['value']!r}"}
+            for r in probe for x in r.get("reveals", ())]
+    if other_pages(app):
+        out.append({"name": "other pages", "reason": "only the landing page is opened"})
+    return out
+
+
+def _print_not_checked(rows: list[dict], limit: int = 10) -> None:
+    if not rows:
+        return
+    print("Not checked:")
+    by_reason: dict[str, list[str]] = {}
+    for r in rows:
+        by_reason.setdefault(r["reason"], []).append(r["name"])
+    for reason, names in by_reason.items():
+        more = f" and {len(names) - limit} more" if len(names) > limit else ""
+        print(f"  {', '.join(names[:limit])}{more}: {reason}")
 
 
 def _required_params(func: Callable) -> list[str]:
@@ -1192,6 +1255,9 @@ class McpEngine:
 
     def read_output(self) -> dict:
         return self.call("read_output")
+
+    def get_layout(self) -> dict:
+        return self.call("get_layout")
 
     def set_widget(self, identifier: str, value: Any) -> dict:
         return self.call("set_widget", {"identifier": identifier, "value": value})
@@ -1307,6 +1373,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         adversarial = adversarial_check(eng, fresh) if args.adversarial else []
         probe = probe_check(eng, fresh) if args.probe else []
         tools = check_tools(eng, writes=args.click)
+        unchecked = not_checked(args.app, eng, results, tools, probe)
     except Exception as e:
         print(str(e), file=sys.stderr)
         return 1
@@ -1334,6 +1401,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         if args.probe:
             out["probe"] = probe
         out["tools"] = tools
+        out["not_checked"] = unchecked
         print(json.dumps(out, indent=2, default=str))
     else:
         for r in protocol:
@@ -1398,6 +1466,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             else:
                 print(f"All {len(adv_probed)} probed widgets reject every out-of-domain "
                       f"value{via}.")
+        _print_not_checked(unchecked)
     return 1 if (failed or exception or protocol_failed or adv_failed or probe_failed
                  or tools_failed) else 0
 

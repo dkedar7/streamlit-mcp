@@ -261,8 +261,8 @@ non-zero on an app exception (for CI/scripts).
   good/bad colour — `code`, `json`, `dataframe`, `table`) and charts that carry their own data
   (`st.line_chart`/`bar_chart`/`area_chart`/`scatter_chart`, `altair_chart`, `vega_lite_chart`)
   as kind `chart`, with a one-line summary and the plotted records in `data` (up to 200 points).
-  `st.plotly_chart` is a `chart` too, for its scatter, line and bar traces. Pyplot, maps, images
-  and media are not captured.
+  `st.plotly_chart` is a `chart` too, for its scatter, line and bar traces. Anything else on the
+  page, such as an image, a map or media, is listed in its place as `not_captured` with its name.
 - **Tables are text.** A `dataframe` or `table` output is pandas' printed form, so a frame over
   60 rows shows its first and last 5 (`..` between), and a wide one drops its middle columns
   (`...`). The `[N rows x M columns]` footer gives the full shape, but no call returns the hidden
