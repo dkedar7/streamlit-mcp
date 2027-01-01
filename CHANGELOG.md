@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **New:** `call --expect-output TEXT`, `--expect-no-output TEXT` and `--expect-state KEY=VALUE` exit
+  1 when the app gives the wrong answer, and say what it showed instead (#143). They also fail if the
+  app raised.
+- **Docs:** [Find the bugs in an app](https://dkedar7.github.io/streamlit-mcp/find-bugs/), a worked
+  example from a broken app to a GitHub Actions check.
+
 ## 0.32.0 (2027-01-01)
 
 - **Fix:** with two or more HTTP/SSE clients active at once, a `set_widget` or `click` could be lost

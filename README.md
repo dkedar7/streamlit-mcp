@@ -4,7 +4,7 @@
 
 **Let agents use your Streamlit app, and test that they can.** streamlit-mcp serves any app over
 MCP, with limits you set and tools you name, and `streamlit-mcp check` tells you in a terminal or CI
-whether an agent can work every widget. **No browser automation**, and no changes to your app.
+whether an agent can work every widget ([see it find three bugs](#demo)). **No browser automation**, and no changes to your app.
 
 📖 **Documentation:** <https://dkedar7.github.io/streamlit-mcp/>
 
@@ -47,6 +47,18 @@ or chat apps, or one that's already running, use Streamlit's. See
 [which one do I need?](https://dkedar7.github.io/streamlit-mcp/which-one/) for both on the same app.
 
 ## Demo
+
+**[Find the bugs in an app](https://dkedar7.github.io/streamlit-mcp/find-bugs/):** two commands find
+three bugs in a small Streamlit app, then keep them out with GitHub Actions. No browser, no test file.
+
+```text
+$ streamlit-mcp check before.py --probe --click
+...
+  selectbox     Speed          FAIL  'Overnight' made the app raise: 'Overnight'
+  slider        Boxes          FAIL  0 made the app raise: division by zero
+$ streamlit-mcp call before.py --set "Boxes=10" --click "Get quote" --expect-output 'Total: $36.00'
+FAIL  --expect-output 'Total: $36.00': the app shows: Shipping quote | 1.0 kg per box | Total: $4.00
+```
 
 A normal Streamlit app (what a human opens in a browser) and what an agent does with the same
 app over MCP — `inspect` the widgets, `call` to set values / click / read the result. No browser:
@@ -214,7 +226,8 @@ Everything an agent can do over MCP, a human can do via the CLI — both call th
 engine. The read-only mode and widget allow-list guardrails apply identically to both
 surfaces. If the served app raises, the exception is reported on every surface — `--json`,
 MCP `read_output`/`get_layout`, and the text CLI — and `call`/`inspect --strict` exit
-non-zero on an app exception (for CI/scripts).
+non-zero on an app exception (for CI/scripts). `call --expect-output TEXT` also exits non-zero when
+the app shows the wrong answer.
 
 ## Security / trust model
 

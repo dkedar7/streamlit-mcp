@@ -1,0 +1,18 @@
+# Copy to .github/workflows/app.yml. requirements.txt is your app's own; app.py is your app.
+name: app
+on: [push, pull_request]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      SMCP: uvx --with-requirements requirements.txt streamlit-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+      - name: Every option and both ends of every range work
+        run: $SMCP check app.py --probe --click
+      - name: Ten boxes get 10% off
+        run: >-
+          $SMCP call app.py --set "Boxes=10" --click "Get quote"
+          --expect-output 'Total: $36.00'

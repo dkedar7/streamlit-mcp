@@ -296,6 +296,26 @@ What it prints is what an agent receives: an `@mcp_tool` result as FastMCP seria
 becomes a list, a datetime an ISO 8601 string), tool arguments validated against the tool's
 schema, and refusals worded as the server words them. No subprocess, no port.
 
+### Assert a result
+
+`call` can fail when the app gives the wrong answer, which makes it a test you can run in CI:
+
+```bash
+streamlit-mcp call app.py --set "Name=Ada" --set "Plan=Pro" --click "Save" \
+    --expect-output "Saved Ada" --expect-no-output "Enter a name"
+```
+
+| Option (each repeatable) | Passes when |
+|---|---|
+| `--expect-output TEXT` | an output contains `TEXT` |
+| `--expect-no-output TEXT` | no output contains `TEXT` |
+| `--expect-state KEY=VALUE` | `session_state[KEY]` equals `VALUE`, parsed as `--set` parses it |
+
+They are judged once, after the last `--set` or `--click`, on what an agent would read. If one
+doesn't hold, or the app raised, the exit code is 1 and stderr says what the app showed instead.
+`--json` adds an `expectations` list. `TEXT` is case-sensitive and matches part of an output, so
+`Total: $36` also matches `Total: $360`. In a shell, put text containing `$` in single quotes.
+
 ### Check an app before you hand it to an agent
 
 `check` writes each widget's reported `value` back to it with `set_widget`, the round trip an

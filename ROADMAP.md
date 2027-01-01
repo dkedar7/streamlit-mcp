@@ -22,15 +22,13 @@ now has its [own agent API](docs/which-one.md), so what it doesn't do comes firs
 testing apps, named tools, guardrails, and working without a running server.
 
 1. **Real apps run unchanged.** Pass `st.secrets` values without a secrets file (#138).
-2. **`check` as an app's CI test.** Assertions on outputs and state (#143), and a copy-paste GitHub
-   Actions example.
-3. **Named tools that drive the app.** Let an `@mcp_tool` set widgets and click, so one call can do
+2. **Named tools that drive the app.** Let an `@mcp_tool` set widgets and click, so one call can do
    a whole task (#157).
-4. **Guardrails a client can see.** Mark which tools only read (#154).
-5. **Errors an agent can act on.** The exception's type and line (#165), and a code
+3. **Guardrails a client can see.** Mark which tools only read (#154).
+4. **Errors an agent can act on.** The exception's type and line (#165), and a code
    a client can act on (#126).
-6. **Chat apps.** Drive `st.chat_input` (#81) and report who said what (#144).
-7. **Pages and full tables.** Streamlit's own API already does both, so these matter mainly to
+5. **Chat apps.** Drive `st.chat_input` (#81) and report who said what (#144).
+6. **Pages and full tables.** Streamlit's own API already does both, so these matter mainly to
    people using streamlit-mcp for its other features. (#115, #132)
 
 ## Decided
@@ -43,6 +41,9 @@ Settled questions, so they aren't reopened without new information:
   `--adversarial` fire callbacks, so you ask for them.
 - **An absolute app path runs in the app's folder, a relative one in yours** (#243, #245).
 - **`serve` prints its own status, not FastMCP's banner** (#139).
+- **App runs in one server process take turns** (#292). Streamlit's test runtime can't run two at
+  once without losing writes. Run more processes for more throughput.
+- **`--expect-*` fails if the app raised**, without needing `--strict` (#143).
 - **One app run may take 120 seconds unless `--timeout` says otherwise** (#142).
 
 Ideas and corrections are welcome in [issues](https://github.com/dkedar7/streamlit-mcp/issues).

@@ -35,6 +35,7 @@ theme:
 nav:
   - Home: index.md
   - Usage: usage.md
+  - Find the bugs in an app: find-bugs.md
   - Which one do I need?: which-one.md
   - Live / human-in-the-loop: live.md
   - Dynamic / agent-driven layout: dynamic-layout.md
