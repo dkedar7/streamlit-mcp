@@ -70,9 +70,15 @@ def reserve_stdio(stdin: bool = False) -> None:
 
 # What the run starting on this thread should see as st.user and st.context, on a Streamlit whose
 # AppTest can't set them itself: before ~1.67 its runner hard-codes the user
-# {"email": "test@example.com"} and sends no context. Thread-local because a served app's sessions
-# can run at once, and AppTest builds and starts its runner on the calling thread.
+# {"email": "test@example.com"} and sends no context. Thread-local because sessions are served on
+# different threads, and AppTest builds and starts its runner on the calling thread.
 _SEED_FOR_RUN = threading.local()
+
+# One app run at a time in this process, whichever session it belongs to. AppTest swaps in a mock
+# for the process-wide Runtime._instance and sets it to None when it finishes, so a run that ended
+# while another session's was in progress killed that one's script thread: its write was lost and
+# reported as a success (#292). _stdout_to_stderr swaps a process-wide sys.stdout too.
+_RUN_LOCK = threading.Lock()
 
 # The st.context keys AppTest can set, as (ContextInfo field, type). Headers, cookies and
 # ip_address aren't in what a browser sends with a rerun, so AppTest can't set them (#239).
@@ -161,6 +167,7 @@ def _install_seeding_runner() -> None:
     rerun request's ``context_info`` into each run's context, which st.user and st.context read."""
     import dataclasses
 
+    from streamlit.runtime.scriptrunner import ScriptRunnerEvent
     from streamlit.testing.v1 import app_test
 
     base = app_test.LocalScriptRunner
@@ -179,6 +186,29 @@ def _install_seeding_runner() -> None:
             if user is not None:
                 self._user_info = copy.deepcopy(user)
             self._streamlit_mcp_context = getattr(_SEED_FOR_RUN, "context", None)
+            self._streamlit_mcp_died: Optional[BaseException] = None
+
+        def _run_script_thread(self) -> None:
+            # An app's own errors are caught inside and shown on the page. Anything that gets here
+            # ended the thread before the run was finalized. AppTest doesn't notice: Streamlit 1.58
+            # waits out the whole timeout, and 1.69 returns the page as if the run had worked.
+            try:
+                super()._run_script_thread()
+            except BaseException as e:
+                if not isinstance(e, SystemExit):  # sys.exit() in the app just ends its run
+                    self._streamlit_mcp_died = e
+                if not self.script_stopped():
+                    from streamlit.proto.ClientState_pb2 import ClientState
+                    self.on_event.send(self, event=ScriptRunnerEvent.SHUTDOWN,
+                                       client_state=ClientState())
+
+        def run(self, *args: Any, **kwargs: Any):  # type: ignore[no-untyped-def]
+            tree = super().run(*args, **kwargs)
+            died = self._streamlit_mcp_died
+            if died is not None:
+                raise RuntimeError(f"the app's run stopped before it finished: "
+                                   f"{type(died).__name__}: {died}") from died
+            return tree
 
         def request_rerun(self, rerun_data):  # type: ignore[no-untyped-def]
             if self._streamlit_mcp_context is not None:
@@ -543,7 +573,7 @@ class AppTestRuntime:
             self.at.session_state[state_key] = copy.deepcopy(edits)
         if self._started:
             self._keep_new_options()
-        with _stdout_to_stderr(), _seeded_run(
+        with _RUN_LOCK, _stdout_to_stderr(), _seeded_run(
                 None if hasattr(self.at, "user") else self._user,
                 None if hasattr(self.at, "context") else self._context) as compile_errors:
             # Older AppTest (including 1.58 and 1.64) reads the previous selection back
@@ -2219,6 +2249,10 @@ class AppTestRuntime:
             # widget) means "select just this one" — wrap it rather than handing AppTest a scalar
             # it would choke on iterating
             return [value]
+        if kind in ("text_input", "text_area") and isinstance(value, (dict, list, tuple)):
+            # Unlike a number, this has no one text form: str() stored Python's repr of it (#292).
+            raise RuntimeError_(f"{kind} takes text, got {type(value).__name__} {value!r}; to "
+                                f"enter JSON, send it as a string")
         if kind in ("text_input", "text_area") and value is not None and not isinstance(value, str):
             # a JSON-typed value (True/41) bound for a text field becomes its string (#43). But
             # None is the field's own no-value sentinel (a value=None placeholder reports it), not a

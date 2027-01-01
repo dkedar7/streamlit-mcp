@@ -75,8 +75,9 @@ as that promise holds.
 ## Known limitations
 
 - **Sessions.** Calls on one client session are serialized, so a second call waits for the first
-  rather than interleaving its rerun; different sessions run in parallel. A long-running HTTP/SSE
-  server keeps every client's session until restarted unless you bound it:
+  rather than interleaving its rerun. Sessions are independent, but one server process runs the app
+  for one of them at a time, because AppTest can't do more; a slow rerun makes the others wait. For
+  more throughput, run more server processes. A long-running HTTP/SSE server keeps every client's session until restarted unless you bound it:
   `serve --session-ttl 600` discards a session idle for 10 minutes, and `--max-sessions 50`
   discards the least recently used beyond 50. A discarded client's next call starts a fresh app
   session (its widget values and `session_state` are gone). stdio is a single session either way.

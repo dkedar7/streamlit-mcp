@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Fix:** with two or more HTTP/SSE clients active at once, a `set_widget` or `click` could be lost
+  and reported as a success, fail for no reason, or hang until the timeout (#292). App runs in one
+  server process now take turns. stdio, with its single session, was never affected.
+- **Fix:** a run that Streamlit ends abnormally is reported as a failure instead of a success or a
+  timeout, and an app that calls `sys.exit()` no longer hangs on older Streamlit versions.
+- **Fix:** a text widget refuses a list or an object over MCP, rather than storing Python's text for
+  it (#292). Numbers and booleans are still accepted as text.
 - **New:** `streamlit-mcp example` writes a small app to `app.py` and prints what to run on it, so
   the README's first commands work as written (#162). It never replaces a file.
 - **Changed:** an error for a widget that isn't there lists up to 20 available identifiers and
