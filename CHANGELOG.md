@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.32.0 (2027-01-01)
 
 - **Fix:** with two or more HTTP/SSE clients active at once, a `set_widget` or `click` could be lost
   and reported as a success, fail for no reason, or hang until the timeout (#292). App runs in one
