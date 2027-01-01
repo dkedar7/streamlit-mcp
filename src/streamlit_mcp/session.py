@@ -10,7 +10,8 @@ Two lifecycle guarantees sit on top of the isolation:
   requests on one HTTP/SSE session reached the same non-re-entrant AppTest from two threads and
   interleaved its reruns: silent session_state corruption reported as two successes. ``use()``
   holds the session's own lock for the whole operation, so a second call on that session waits.
-  Different sessions keep their own locks and stay fully parallel.
+  Different sessions keep their own locks; only the app runs themselves take turns, process-wide
+  (see ``_RUN_LOCK`` in runtime.py).
 * **Bounded memory (#179).** Every session id used to mint a runtime that lived for the life of the
   process. Opt-in ``ttl`` (idle seconds) and ``max_sessions`` (LRU cap) evict old ones. Both
   default to off, so stdio and existing deployments behave exactly as before.
