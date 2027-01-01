@@ -660,7 +660,79 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return _report_exception(exception, args)
 
 
+def _same_state(raw: str, actual: Any) -> bool:
+    """Whether a state value, as JSON carries it, is what ``--expect-state KEY=raw`` names. ``raw``
+    is parsed as ``--set`` parses it, so ``saved=true`` means the bool; text that looks like JSON
+    also matches itself, so ``zip=97062`` matches the string an app stores."""
+    actual = json.loads(json.dumps(actual, default=str))
+    if isinstance(actual, str) and actual == raw:
+        return True
+    expected = _parse_value(raw)
+    if isinstance(expected, bool) or isinstance(actual, bool):  # True == 1 in Python
+        return expected is actual
+    return expected == actual
+
+
+def _check_expectations(args: argparse.Namespace, read: dict) -> list[dict]:
+    """Judge each ``--expect-*`` against what the agent reads after the last action (#143)."""
+    texts = [o["text"] for o in read.get("outputs", [])]
+    cut = any("… [truncated, " in t for t in texts)
+    state = read.get("session_state") or {}
+    rows = []
+    for option, expected in args.expectations or ():
+        actual: Any = None
+        if option == "--expect-state":
+            key, raw = _split_target(expected, state)
+            if key in state:
+                actual = state[key]
+                passed, why = _same_state(raw, actual), f"{key} is {actual!r}"
+            else:
+                passed, why = False, (f"session_state has no {key!r}; it has: "
+                                      f"{', '.join(map(str, state)) or 'nothing'}")
+        else:
+            found = [t for t in texts if expected in t]
+            actual = found or texts
+            if option == "--expect-output":
+                passed = bool(found)
+                why = "the app shows: " + (" | ".join(texts) or "nothing")
+            else:
+                # Text past the output limit was never read, so its absence can't be promised.
+                passed = not found and not cut
+                why = ("the app shows: " + " | ".join(found) if found else
+                       "an output was truncated, so the rest of it wasn't checked")
+        rows.append({"option": option, "expected": expected, "passed": passed, "actual": actual,
+                     "detail": None if passed else why})
+    return rows
+
+
+def _report_expectations(rows: list[dict], exception: Optional[str],
+                         args: argparse.Namespace) -> bool:
+    """Print how the ``--expect-*`` options went, failures on stderr; True if all hold."""
+    failed = [r for r in rows if not r["passed"]]
+    for r in failed:
+        print(f"FAIL  {r['option']} {r['expected']!r}: {r['detail']}", file=sys.stderr)
+    if exception:  # a page that crashed isn't a result to sign off, so --strict is implied
+        print(f"FAIL  the app raised: {exception}", file=sys.stderr)
+    if failed or exception:
+        return False
+    if not args.json:
+        print(f"All {len(rows)} expectations met." if len(rows) > 1 else "Expectation met.")
+    return True
+
+
 def cmd_call(args: argparse.Namespace) -> int:
+    for option, expected in args.expectations or ():
+        error = None
+        if args.tool:
+            error = (f"{option} checks the app's page, which --tool doesn't change; "
+                     f"use a separate call")
+        elif not expected.strip():
+            error = f"{option} needs some text to look for"
+        elif option == "--expect-state" and "=" not in expected:
+            error = f"--expect-state expects 'key=value', got {expected!r}"
+        if error:
+            print(error, file=sys.stderr)
+            return 1
     if not getattr(args, "mcp", False):
         return _run_call(args, None)
     # --mcp (#277): the same sequence through FastMCP's in-memory client and the server serve
@@ -749,12 +821,17 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
         # carries it, but the text CLI used to drop it — so a crashed app rendered as a clean
         # partial success at exit 0 (#58). get_state() doesn't carry it (parity with MCP get_state),
         # so read it from read_output when we're in --state mode.
-        exception = (result if not state_only else eng.read_output()).get("exception")
+        read = result if not state_only else eng.read_output()
+        exception = read.get("exception")
+        expectations = _check_expectations(args, read)
     except Exception as e:  # CLI: surface any failure as a clean message + exit 1
         print(str(e), file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps(_with_exception(result, exception), indent=2, default=str))
+        payload = _with_exception(result, exception)
+        if expectations and "expectations" not in payload:  # a state key keeps its name
+            payload = {**payload, "expectations": expectations}
+        print(json.dumps(payload, indent=2, default=str))
     elif state_only:
         for k, v in result.items():
             print(f"  {k} = {v!r}")
@@ -766,7 +843,10 @@ def _run_call(args: argparse.Namespace, mcp: Optional[McpEngine]) -> int:
             print("  session_state:")
             for k, v in state.items():
                 print(f"    {k} = {v!r}")
-    return _report_exception(exception, args)
+    code = _report_exception(exception, args)
+    if expectations and not _report_expectations(expectations, exception, args):
+        return 1
+    return code
 
 
 def _comparable(value: Any) -> str:
@@ -1652,6 +1732,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--json", action="store_true")
     p_call.add_argument("--strict", action="store_true",
                         help="exit non-zero if the served app raised an uncaught exception")
+    for option, metavar, text in (
+            ("--expect-output", "TEXT", "exit non-zero unless an output contains TEXT once the "
+                                        "last action has run (repeatable)"),
+            ("--expect-no-output", "TEXT", "exit non-zero if an output contains TEXT (repeatable)"),
+            ("--expect-state", "KEY=VALUE", "exit non-zero unless session_state[KEY] equals VALUE, "
+                                            "parsed as --set parses it (repeatable)")):
+        p_call.add_argument(option, dest="expectations", action=_AppendWidgetAction,
+                            metavar=metavar, help=f"{text}; implies --strict")
     p_call.add_argument("--mcp", action="store_true",
                         help="run the sequence over the MCP protocol, through an in-memory client "
                              "connected to the server serve builds, and print what the agent "
